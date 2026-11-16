@@ -49,7 +49,10 @@ class MainActivity : ComponentActivity() {
                     } else {
                         val navController = rememberNavController()
                         Box(modifier = Modifier.safeDrawingPadding()) {
-                            NavGraph(navController = navController)
+                            NavGraph(
+                                navController = navController,
+                                authViewModel = authViewModel
+                            )
                         }
                     }
                 }

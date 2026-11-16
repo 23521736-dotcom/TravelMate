@@ -20,7 +20,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -30,7 +29,6 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import coil.compose.AsyncImage
 import com.example.travelmate.domain.model.Category
 import com.example.travelmate.domain.model.User
-import com.example.travelmate.ui.screen.cccd.base64ToBitmap
 import com.example.travelmate.ui.theme.*
 import com.example.travelmate.ui.viewmodel.AuthViewModel
 import com.example.travelmate.ui.viewmodel.HomeViewModel
@@ -206,14 +204,14 @@ fun ProfileScreen(
 
         Column(modifier = Modifier.padding(24.dp)) {
 
-            // CCCD Verification Container
-            if (user?.isCccdVerified == true) {
-                Text(text = "Định danh công dân", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+            // CCCD information read from QR and chip NFC.
+            if (user?.isCccdChipRead == true) {
+                Text(text = "Thông tin CCCD", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                 Spacer(modifier = Modifier.height(12.dp))
-                VerifiedCccdCard(user = user, onRescanClick = { showCccdScanner = true })
+                CccdReadCard(user = user, onRescanClick = { showCccdScanner = true })
                 Spacer(modifier = Modifier.height(24.dp))
             } else {
-                MenuItem(icon = Icons.Default.Badge, title = "Xác minh CCCD gắn chip (QR + NFC)", onClick = {
+                MenuItem(icon = Icons.Default.Badge, title = "Đọc CCCD gắn chip (QR + NFC)", onClick = {
                     showCccdScanner = true
                 })
             }
@@ -272,7 +270,7 @@ fun ProfileScreen(
 }
 
 @Composable
-fun VerifiedCccdCard(user: User, onRescanClick: () -> Unit) {
+fun CccdReadCard(user: User, onRescanClick: () -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = Color(0xFFF0F9FF),
@@ -293,10 +291,10 @@ fun VerifiedCccdCard(user: User, onRescanClick: () -> Unit) {
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.Verified, contentDescription = null, tint = Color(0xFF2E7D32), modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Nfc, contentDescription = null, tint = Color(0xFF2E7D32), modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = "Đã xác minh CCCD gắn chip",
+                            text = "Đã đọc chip CCCD",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFF2E7D32)
@@ -311,56 +309,26 @@ fun VerifiedCccdCard(user: User, onRescanClick: () -> Unit) {
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val cccdBmp = remember(user.cccdPhotoBase64) {
-                    user.cccdPhotoBase64?.let { base64ToBitmap(it) }
-                }
-
-                if (cccdBmp != null) {
-                    Image(
-                        bitmap = cccdBmp.asImageBitmap(),
-                        contentDescription = "Ảnh CCCD",
-                        modifier = Modifier
-                            .size(60.dp, 75.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .border(1.dp, BluePrimary, RoundedCornerShape(8.dp)),
-                        contentScale = androidx.compose.ui.layout.ContentScale.Crop
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(60.dp, 75.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.Gray.copy(alpha = 0.2f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Default.Person, contentDescription = null, tint = GrayText)
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(16.dp))
-
-                Column {
-                    Text(
-                        text = user.cccdFullName ?: user.fullName ?: "Công dân Việt Nam",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "Số CCCD: ${user.cccdNumber ?: "---"}",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = BluePrimary
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "Ngày sinh: ${user.cccdDob ?: "---"} • Giới tính: ${user.cccdGender ?: "---"}",
-                        fontSize = 11.sp,
-                        color = GrayText
-                    )
-                }
+            Column {
+                Text(
+                    text = user.cccdFullName ?: user.fullName ?: "Công dân Việt Nam",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "Số CCCD: ${user.cccdNumber ?: "---"}",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = BluePrimary
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "Ngày sinh: ${user.cccdDob ?: "---"} • Giới tính: ${user.cccdGender ?: "---"}",
+                    fontSize = 11.sp,
+                    color = GrayText
+                )
             }
 
             if (!user.cccdAddress.isNullOrBlank()) {

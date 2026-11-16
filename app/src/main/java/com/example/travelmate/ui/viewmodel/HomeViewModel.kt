@@ -48,6 +48,7 @@ class HomeViewModel @Inject constructor(
 
     private var userObservationJob: Job? = null
     private var destinationsJob: Job? = null
+    private var savedDestinationsJob: Job? = null
     private var tripsJob: Job? = null
     private var expensesJob: Job? = null
     private var notificationsJob: Job? = null
@@ -116,7 +117,8 @@ class HomeViewModel @Inject constructor(
     }
 
     private fun fetchSavedOfflineDestinations() {
-        viewModelScope.launch {
+        savedDestinationsJob?.cancel()
+        savedDestinationsJob = viewModelScope.launch {
             destinationRepository.getSavedOfflineDestinations().collect { result ->
                 if (result is NetworkResult.Success) {
                     _uiState.update { it.copy(savedOfflineDestinations = result.data) }
@@ -239,6 +241,7 @@ class HomeViewModel @Inject constructor(
         super.onCleared()
         userObservationJob?.cancel()
         destinationsJob?.cancel()
+        savedDestinationsJob?.cancel()
         tripsJob?.cancel()
         expensesJob?.cancel()
         notificationsJob?.cancel()

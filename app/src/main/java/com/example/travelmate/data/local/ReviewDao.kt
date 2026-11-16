@@ -25,6 +25,17 @@ interface ReviewDao {
     @Query("UPDATE reviews SET syncStatus = :status WHERE id = :reviewId")
     fun updateSyncStatus(reviewId: String, status: SyncStatus)
 
+    @Query("UPDATE reviews SET imageUrls = :imageUrls, localImageUris = :localImageUris WHERE id = :reviewId")
+    fun updateUploadProgress(reviewId: String, imageUrls: List<String>, localImageUris: List<String>)
+
+    @Query("UPDATE reviews SET imageUrls = :imageUrls, localImageUris = :localImageUris, syncStatus = :status WHERE id = :reviewId")
+    fun markSynced(
+        reviewId: String,
+        imageUrls: List<String>,
+        localImageUris: List<String> = emptyList(),
+        status: SyncStatus = SyncStatus.SYNCED
+    )
+
     @Query("DELETE FROM reviews WHERE id = :reviewId")
     fun deleteReview(reviewId: String)
 }

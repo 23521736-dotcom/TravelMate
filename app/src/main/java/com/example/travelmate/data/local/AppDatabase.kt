@@ -12,8 +12,8 @@ import androidx.room.TypeConverters
         ReviewEntity::class,
         ExpenseEntity::class
     ], 
-    version = 4, 
-    exportSchema = false
+    version = 6,
+    exportSchema = true
 )
 @TypeConverters(Converters::class)
 abstract class AppDatabase : RoomDatabase() {

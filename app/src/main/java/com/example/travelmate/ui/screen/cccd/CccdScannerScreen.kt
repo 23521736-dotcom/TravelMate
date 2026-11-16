@@ -2,8 +2,6 @@ package com.example.travelmate.ui.screen.cccd
 
 import android.Manifest
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.nfc.NfcAdapter
 import android.nfc.Tag
 import android.nfc.tech.IsoDep
@@ -11,7 +9,6 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.*
@@ -19,7 +16,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.*
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -36,10 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -58,7 +51,6 @@ import com.example.travelmate.util.ParsedCccdData
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import kotlinx.coroutines.launch
-import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 
 enum class CccdScanState {
@@ -74,13 +66,13 @@ fun CccdScannerScreen(
     authViewModel: AuthViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
 
     var scanState by remember { mutableStateOf(CccdScanState.CAMERA_SCANNER) }
     var parsedQrData by remember { mutableStateOf<ParsedCccdData?>(null) }
     var chipResult by remember { mutableStateOf<CccdChipResult?>(null) }
     var isNfcReading by remember { mutableStateOf(false) }
+    var isSaving by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     var hasCameraPermission by remember {
@@ -135,21 +127,8 @@ fun CccdScannerScreen(
                             isNfcReading = false
                             if (result.isSuccess) {
                                 triggerHapticFeedback()
-                                val chipRes = result.getOrNull()
-                                chipResult = chipRes
+                                chipResult = result.getOrNull()
                                 scanState = CccdScanState.RESULT_CARD
-
-                                if (chipRes != null) {
-                                    val photoBase64 = chipRes.faceBitmap?.let { bitmapToBase64(it) }
-                                    authViewModel.saveCccdVerification(
-                                        cccdNumber = chipRes.docNumber,
-                                        fullName = chipRes.fullName,
-                                        dob = chipRes.dob,
-                                        gender = chipRes.gender,
-                                        address = parsedQrData?.address ?: "",
-                                        photoBase64 = photoBase64
-                                    )
-                                }
                             } else {
                                 val err = result.exceptionOrNull()
                                 errorMessage = when {
@@ -208,9 +187,12 @@ fun CccdScannerScreen(
                             onQrDetected = { qrText ->
                                 val parsed = CccdUtils.parseCccdQr(qrText)
                                 if (parsed != null) {
+                                    errorMessage = null
                                     triggerHapticFeedback()
                                     parsedQrData = parsed
                                     scanState = CccdScanState.NFC_PROMPT
+                                } else {
+                                    errorMessage = "Mã QR không đúng định dạng CCCD. Vui lòng quét lại."
                                 }
                             }
                         )
@@ -226,7 +208,23 @@ fun CccdScannerScreen(
                         CccdResultCard(
                             chipResult = chipResult!!,
                             parsedQr = parsedQrData,
-                            onDone = onDismiss,
+                            isSaving = isSaving,
+                            onSave = {
+                                chipResult?.let { result ->
+                                    isSaving = true
+                                    authViewModel.saveCccdRead(
+                                        cccdNumber = result.docNumber,
+                                        fullName = result.fullName,
+                                        dob = result.dob,
+                                        gender = result.gender,
+                                        address = parsedQrData?.address.orEmpty()
+                                    ) { saved ->
+                                        isSaving = false
+                                        if (saved) onDismiss()
+                                        else errorMessage = "Không thể lưu thông tin CCCD. Vui lòng thử lại."
+                                    }
+                                }
+                            },
                             onScanNew = {
                                 parsedQrData = null
                                 chipResult = null
@@ -235,6 +233,23 @@ fun CccdScannerScreen(
                             }
                         )
                     }
+                }
+            }
+
+            if (scanState == CccdScanState.CAMERA_SCANNER && errorMessage != null) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(20.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        text = errorMessage!!,
+                        modifier = Modifier.padding(12.dp),
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        textAlign = TextAlign.Center
+                    )
                 }
             }
 
@@ -284,7 +299,7 @@ fun CccdScannerScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 CircularProgressIndicator(modifier = Modifier.size(24.dp), color = BluePrimary)
                                 Spacer(modifier = Modifier.width(12.dp))
-                                Text(text = "Đang đọc chip NFC & giải mã ảnh...", fontSize = 14.sp, color = BluePrimary)
+                                Text(text = "Đang đọc dữ liệu chip NFC...", fontSize = 14.sp, color = BluePrimary)
                             }
                         }
 
@@ -305,7 +320,6 @@ fun CccdScannerScreen(
         }
     }
 }
-
 @Composable
 fun CameraQrScannerView(
     onQrDetected: (String) -> Unit
@@ -410,12 +424,12 @@ fun CameraQrScannerView(
         )
     }
 }
-
 @Composable
 fun CccdResultCard(
     chipResult: CccdChipResult,
     parsedQr: ParsedCccdData?,
-    onDone: () -> Unit,
+    isSaving: Boolean,
+    onSave: () -> Unit,
     onScanNew: () -> Unit
 ) {
     Surface(
@@ -440,10 +454,10 @@ fun CccdResultCard(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.Verified, contentDescription = null, tint = Color(0xFF2E7D32), modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.Nfc, contentDescription = null, tint = Color(0xFF2E7D32), modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Đã xác minh CCCD gắn chip",
+                        text = "Đã đọc chip CCCD",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFF2E7D32)
@@ -452,31 +466,6 @@ fun CccdResultCard(
             }
 
             Spacer(modifier = Modifier.height(20.dp))
-
-            // Decoded Face Image
-            if (chipResult.faceBitmap != null) {
-                Image(
-                    bitmap = chipResult.faceBitmap.asImageBitmap(),
-                    contentDescription = "Chân dung CCCD",
-                    modifier = Modifier
-                        .size(130.dp, 160.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .border(2.dp, BluePrimary, RoundedCornerShape(16.dp)),
-                    contentScale = ContentScale.Crop
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(130.dp, 160.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color.Gray.copy(alpha = 0.2f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(64.dp), tint = GrayText)
-                }
-            }
-
-            Spacer(modifier = Modifier.height(24.dp))
 
             // Text Info Table
             Column(
@@ -510,20 +499,24 @@ fun CccdResultCard(
                 }
 
                 Button(
-                    onClick = onDone,
+                    onClick = onSave,
+                    enabled = !isSaving,
                     modifier = Modifier
                         .weight(1f)
                         .height(50.dp),
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = BluePrimary)
                 ) {
-                    Text(text = "Hoàn tất", fontWeight = FontWeight.Bold, color = Color.White)
+                    Text(
+                        text = if (isSaving) "Đang lưu..." else "Lưu thông tin",
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
                 }
             }
         }
     }
 }
-
 @Composable
 fun CccdInfoRow(label: String, value: String) {
     Row(
@@ -544,21 +537,5 @@ fun CccdInfoRow(label: String, value: String) {
             textAlign = TextAlign.End,
             modifier = Modifier.weight(1f, fill = false)
         )
-    }
-}
-
-fun bitmapToBase64(bitmap: Bitmap): String {
-    val outputStream = ByteArrayOutputStream()
-    bitmap.compress(Bitmap.CompressFormat.JPEG, 85, outputStream)
-    val bytes = outputStream.toByteArray()
-    return Base64.encodeToString(bytes, Base64.DEFAULT)
-}
-
-fun base64ToBitmap(base64Str: String): Bitmap? {
-    return try {
-        val decodedBytes = Base64.decode(base64Str, Base64.DEFAULT)
-        BitmapFactory.decodeByteArray(decodedBytes, 0, decodedBytes.size)
-    } catch (_: Exception) {
-        null
     }
 }

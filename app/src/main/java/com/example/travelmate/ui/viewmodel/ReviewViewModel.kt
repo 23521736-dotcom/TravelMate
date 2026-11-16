@@ -14,6 +14,7 @@ import com.example.travelmate.domain.repository.ReviewRepository
 import com.example.travelmate.domain.repository.TripRepository
 import com.example.travelmate.util.ImageCompressor
 import com.example.travelmate.util.NetworkResult
+import com.example.travelmate.worker.OfflineSyncScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -80,29 +81,33 @@ class ReviewViewModel @Inject constructor(
                 // Process images sequentially to keep RAM footprint minimal (<20MB)
                 for (uri in imageUris) {
                     val compressedBytes = ImageCompressor.compressImageUri(context, uri, maxDimension = 1024, quality = 80)
-                    if (compressedBytes != null) {
-                        val timestamp = System.currentTimeMillis()
-                        val randomString = UUID.randomUUID().toString().take(6)
-                        val fileName = "${timestamp}_$randomString.jpg"
-                        val path = "reviews/$destinationId/$fileName"
+                        ?: run {
+                            _uiState.update { it.copy(isLoading = false, error = "Không thể nén một trong các ảnh đã chọn") }
+                            return@launch
+                        }
+                    val timestamp = System.currentTimeMillis()
+                    val randomString = UUID.randomUUID().toString().take(6)
+                    val fileName = "${timestamp}_$randomString.jpg"
+                    val path = "reviews/$destinationId/$fileName"
+                    val internalFile = ImageCompressor.saveToInternalStorage(context, compressedBytes, fileName)
+                        ?: run {
+                            _uiState.update { it.copy(isLoading = false, error = "Không thể lưu ảnh tạm để đồng bộ") }
+                            return@launch
+                        }
 
-                        // Save a compressed copy in app's internal storage for offline queue persistence
-                        val internalFile = ImageCompressor.saveToInternalStorage(context, compressedBytes, fileName)
-                        if (internalFile != null) {
+                    // Keep a local file only when this particular upload did not reach storage.
+                    try {
+                        val uploadResult = tripRepository.uploadImage(path, compressedBytes).first { it !is NetworkResult.Loading }
+                        if (uploadResult is NetworkResult.Success) {
+                            uploadedImageUrls.add(uploadResult.data)
+                            ImageCompressor.deleteInternalFile(internalFile)
+                        } else {
+                            hasUploadError = true
                             localSavedUris.add(Uri.fromFile(internalFile).toString())
                         }
-
-                        // Try online upload
-                        try {
-                            val uploadResult = tripRepository.uploadImage(path, compressedBytes).first { it !is NetworkResult.Loading }
-                            if (uploadResult is NetworkResult.Success) {
-                                uploadedImageUrls.add(uploadResult.data)
-                            } else {
-                                hasUploadError = true
-                            }
-                        } catch (e: Exception) {
-                            hasUploadError = true
-                        }
+                    } catch (e: Exception) {
+                        hasUploadError = true
+                        localSavedUris.add(Uri.fromFile(internalFile).toString())
                     }
                 }
 
@@ -129,17 +134,24 @@ class ReviewViewModel @Inject constructor(
                         )
                         reviewDao.insertReview(reviewEntity)
                     }
+                    OfflineSyncScheduler.enqueue(context)
                     _uiState.update { it.copy(isLoading = false, isSuccess = true) }
                 } else {
-                    // All images uploaded online -> Save to Firestore & Room
+                    // All images uploaded online -> Save to Firestore, then cache as synced.
                     reviewRepository.addReview(review).collect { result ->
                         when (result) {
-                            is NetworkResult.Success -> _uiState.update { it.copy(isLoading = false, isSuccess = true) }
-                            is NetworkResult.Error -> {
-                                // Fallback save locally if Firestore network request fails
+                            is NetworkResult.Success -> {
                                 withContext(Dispatchers.IO) {
-                                    reviewDao.insertReview(review.toEntity(SyncStatus.PENDING_CREATE, localSavedUris))
+                                    reviewDao.insertReview(review.toEntity(SyncStatus.SYNCED))
                                 }
+                                _uiState.update { it.copy(isLoading = false, isSuccess = true) }
+                            }
+                            is NetworkResult.Error -> {
+                                // Image URLs are already durable; only the review write remains pending.
+                                withContext(Dispatchers.IO) {
+                                    reviewDao.insertReview(review.toEntity(SyncStatus.PENDING_CREATE))
+                                }
+                                OfflineSyncScheduler.enqueue(context)
                                 _uiState.update { it.copy(isLoading = false, isSuccess = true) }
                             }
                             else -> {}

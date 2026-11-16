@@ -33,9 +33,13 @@ fun TripEntity.toDomainModel(): Trip {
     )
 }
 
-fun Trip.toEntity(syncStatus: SyncStatus = SyncStatus.SYNCED): TripEntity {
+fun Trip.toEntity(
+    syncStatus: SyncStatus = SyncStatus.SYNCED,
+    cachedForUserId: String = userId
+): TripEntity {
     return TripEntity(
         id = this.id,
+        cachedForUserId = cachedForUserId,
         userId = this.userId,
         name = this.name,
         destination = this.destination,

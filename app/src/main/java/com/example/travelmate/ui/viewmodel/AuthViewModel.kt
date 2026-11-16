@@ -424,18 +424,23 @@ class AuthViewModel @Inject constructor(
         }
     }
 
-    fun saveCccdVerification(
+    fun saveCccdRead(
         cccdNumber: String,
         fullName: String,
         dob: String,
         gender: String,
         address: String,
-        photoBase64: String?
+        onResult: (Boolean) -> Unit
     ) {
         viewModelScope.launch {
-            repository.saveCccdVerification(cccdNumber, fullName, dob, gender, address, photoBase64).collect { result ->
-                if (result is NetworkResult.Success) {
-                    _uiState.update { it.copy(user = result.data) }
+            repository.saveCccdRead(cccdNumber, fullName, dob, gender, address).collect { result ->
+                when (result) {
+                    is NetworkResult.Success -> {
+                        _uiState.update { it.copy(user = result.data) }
+                        onResult(true)
+                    }
+                    is NetworkResult.Error -> onResult(false)
+                    NetworkResult.Loading -> Unit
                 }
             }
         }

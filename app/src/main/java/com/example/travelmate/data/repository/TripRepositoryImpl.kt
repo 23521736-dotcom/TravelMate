@@ -17,10 +17,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import javax.inject.Inject
 
@@ -28,11 +30,8 @@ import com.example.travelmate.data.local.ExpenseDao
 import com.example.travelmate.data.local.SyncStatus
 import com.example.travelmate.data.local.TripDao
 import com.example.travelmate.data.model.toEntity
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkManager
-import androidx.work.NetworkType
-import androidx.work.Constraints
-import com.example.travelmate.worker.NetworkSyncWorker
+import com.example.travelmate.data.model.toDomainModel
+import com.example.travelmate.worker.OfflineSyncScheduler
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 
@@ -63,11 +62,7 @@ class TripRepositoryImpl @Inject constructor(
         tripLogsRef.document(tripId).collection("logs")
 
     private fun enqueueSync() {
-        val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-        val syncWork = OneTimeWorkRequestBuilder<NetworkSyncWorker>()
-            .setConstraints(constraints)
-            .build()
-        WorkManager.getInstance(context).enqueue(syncWork)
+        OfflineSyncScheduler.enqueue(context)
     }
 
     override fun createTrip(trip: Trip): Flow<NetworkResult<String>> = callbackFlow {
@@ -81,7 +76,10 @@ class TripRepositoryImpl @Inject constructor(
 
         // Save offline first
         try {
-            tripDao.insertTrip(finalTrip.toEntity(SyncStatus.PENDING_CREATE))
+            withContext(Dispatchers.IO) {
+                tripDao.insertTrip(finalTrip.toEntity(SyncStatus.PENDING_CREATE))
+            }
+            enqueueSync()
         } catch (e: Exception) {
             android.util.Log.w("TripRepo", "Could not cache trip locally: ${e.message}")
         }
@@ -111,7 +109,11 @@ class TripRepositoryImpl @Inject constructor(
                 batch.set(shareTokensRef.document(shareToken), mapOf("tripId" to tripId))
                 batch.commit().await()
                 
-                try { tripDao.updateSyncStatus(tripId, SyncStatus.SYNCED) } catch (_: Exception) {}
+                try {
+                    withContext(Dispatchers.IO) {
+                        tripDao.updateSyncStatus(tripId, SyncStatus.SYNCED)
+                    }
+                } catch (_: Exception) {}
 
                 android.util.Log.d("TripRepo", "Trip created successfully with ID: $tripId")
                 trySend(NetworkResult.Success(tripId))
@@ -130,11 +132,24 @@ class TripRepositoryImpl @Inject constructor(
         android.util.Log.d("TripRepo", "Initiating getUserTrips listener for $userId")
         trySend(NetworkResult.Loading)
 
+        val localCacheJob = launch {
+            tripDao.observeTripsForUser(userId).collect { entities ->
+                val trips = entities
+                    .map { entity ->
+                        entity.toDomainModel().let { trip ->
+                            trip.copy(status = trip.getCalculatedStatus())
+                        }
+                    }
+                    .sortedByDescending { it.createdAt }
+                trySend(NetworkResult.Success(trips))
+            }
+        }
+
         var migrationChecked = false
         val registration = userTrips(userId).addSnapshotListener { snapshot, error ->
             if (error != null) {
                 android.util.Log.e("TripRepo", "Firestore listener cancelled: ${error.message}")
-                trySend(NetworkResult.Error("Ket noi Firebase bi gian doan"))
+                // Room remains the source of data while Firestore is unavailable.
                 return@addSnapshotListener
             }
 
@@ -183,85 +198,139 @@ class TripRepositoryImpl @Inject constructor(
                             }
                         }.awaitAll().filterNotNull()
                     }
-                    trySend(NetworkResult.Success(trips.distinctBy { it.id }.sortedByDescending { it.createdAt }))
+                    val orderedTrips = trips.distinctBy { it.id }.sortedByDescending { it.createdAt }
+                    withContext(Dispatchers.IO) {
+                        tripDao.reconcileRemoteTrips(
+                            userId,
+                            orderedTrips.map { it.toEntity(SyncStatus.SYNCED, userId) }
+                        )
+                    }
                 } catch (e: Exception) {
                     android.util.Log.e("TripRepo", "Sync flow crashed", e)
-                    trySend(NetworkResult.Error("Loi dong bo: ${e.message}"))
                 }
             }
         }
 
-        awaitClose { registration.remove() }
+        awaitClose {
+            localCacheJob.cancel()
+            registration.remove()
+        }
     }
 
     override fun getTripById(tripId: String): Flow<NetworkResult<Trip>> = callbackFlow {
         trySend(NetworkResult.Loading)
+        var cachedTrip: Trip? = null
+        val localCacheJob = launch {
+            tripDao.observeTripById(tripId).collect { entity ->
+                cachedTrip = entity?.toDomainModel()?.let { it.copy(status = it.getCalculatedStatus()) }
+                cachedTrip?.let { trySend(NetworkResult.Success(it)) }
+            }
+        }
         val registration = tripsRef.document(tripId).addSnapshotListener { snapshot, error ->
             if (error != null) {
-                trySend(NetworkResult.Error("Loi ket noi: ${error.message}"))
+                android.util.Log.w("TripRepo", "Trip detail listener unavailable: ${error.message}")
                 return@addSnapshotListener
             }
 
             try {
                 val trip = snapshot?.toObject(Trip::class.java)?.copy(id = snapshot.id)
                 if (trip != null) {
-                    trySend(NetworkResult.Success(trip.copy(status = trip.getCalculatedStatus())))
-                } else {
+                    launch {
+                        withContext(Dispatchers.IO) {
+                            tripDao.cacheRemoteTrip(trip.toEntity(SyncStatus.SYNCED))
+                        }
+                    }
+                } else if (cachedTrip == null) {
                     trySend(NetworkResult.Error("Khong tim thay chuyen di"))
                 }
             } catch (e: Exception) {
                 android.util.Log.e("TripRepo", "Error mapping trip $tripId", e)
-                trySend(NetworkResult.Error("Loi du lieu chuyen di: ${e.message}"))
             }
         }
-        awaitClose { registration.remove() }
+        awaitClose {
+            localCacheJob.cancel()
+            registration.remove()
+        }
     }
 
     override fun updateTrip(trip: Trip): Flow<NetworkResult<Unit>> = callbackFlow {
         trySend(NetworkResult.Loading)
-        tripsRef.document(trip.id).set(trip)
-            .addOnSuccessListener {
+        launch {
+            val previous = withContext(Dispatchers.IO) { tripDao.getTripById(trip.id) }
+            val status = if (previous?.syncStatus == SyncStatus.PENDING_CREATE) {
+                SyncStatus.PENDING_CREATE
+            } else {
+                SyncStatus.PENDING_UPDATE
+            }
+            withContext(Dispatchers.IO) { tripDao.insertTrip(trip.toEntity(status)) }
+            enqueueSync()
+            try {
+                tripsRef.document(trip.id).set(trip).await()
+                withContext(Dispatchers.IO) { tripDao.updateSyncStatus(trip.id, SyncStatus.SYNCED) }
                 trySend(NetworkResult.Success(Unit))
+            } catch (e: Exception) {
+                android.util.Log.w("TripRepo", "Trip update queued for sync", e)
+                trySend(NetworkResult.Success(Unit))
+            } finally {
                 close()
             }
-            .addOnFailureListener { e ->
-                trySend(NetworkResult.Error("Cap nhat that bai: ${e.message}"))
-                close()
-            }
+        }
         awaitClose()
     }
 
     override fun deleteTrip(tripId: String): Flow<NetworkResult<Unit>> = callbackFlow {
         trySend(NetworkResult.Loading)
         launch {
+            val cachedTrip = withContext(Dispatchers.IO) { tripDao.getTripById(tripId) }
+            if (cachedTrip?.syncStatus == SyncStatus.PENDING_CREATE) {
+                withContext(Dispatchers.IO) { tripDao.deleteTrip(tripId) }
+                trySend(NetworkResult.Success(Unit))
+                close()
+                return@launch
+            }
+            if (cachedTrip != null) {
+                withContext(Dispatchers.IO) {
+                    tripDao.insertTrip(cachedTrip.copy(syncStatus = SyncStatus.PENDING_DELETE))
+                }
+                enqueueSync()
+            }
             try {
-                val trip = tripsRef.document(tripId).get().await().toObject(Trip::class.java)
-                val members = tripMembers(tripId).get().await().documents
-                val expenses = expensesRef.whereEqualTo("tripId", tripId).get().await().documents
-                val logs = tripLogs(tripId).get().await().documents
-
-                val batch = firestore.batch()
-                if (trip != null) {
-                    if (trip.inviteCode.isNotEmpty()) batch.delete(inviteCodesRef.document(trip.inviteCode))
-                    if (trip.shareToken.isNotEmpty()) batch.delete(shareTokensRef.document(trip.shareToken))
-                }
-                members.forEach { member ->
-                    batch.delete(userTrips(member.id).document(tripId))
-                    batch.delete(member.reference)
-                }
-                expenses.forEach { batch.delete(it.reference) }
-                logs.forEach { batch.delete(it.reference) }
-                batch.delete(tripsRef.document(tripId))
-                batch.commit().await()
-
+                deleteTripRemotely(tripId)
+                withContext(Dispatchers.IO) { tripDao.deleteTrip(tripId) }
                 trySend(NetworkResult.Success(Unit))
             } catch (e: Exception) {
-                trySend(NetworkResult.Error("Xoa that bai: ${e.message}"))
+                if (cachedTrip != null) {
+                    android.util.Log.w("TripRepo", "Trip deletion queued for sync", e)
+                    trySend(NetworkResult.Success(Unit))
+                } else {
+                    trySend(NetworkResult.Error("Xoa that bai: ${e.message}"))
+                }
             } finally {
                 close()
             }
         }
         awaitClose()
+    }
+
+    private suspend fun deleteTripRemotely(tripId: String) {
+        val trip = tripsRef.document(tripId).get().await().toObject(Trip::class.java)
+        val members = tripMembers(tripId).get().await().documents
+        val expenses = expensesRef.whereEqualTo("tripId", tripId).get().await().documents
+        val logs = tripLogs(tripId).get().await().documents
+
+        firestore.batch().apply {
+            if (trip != null) {
+                if (trip.inviteCode.isNotEmpty()) delete(inviteCodesRef.document(trip.inviteCode))
+                if (trip.shareToken.isNotEmpty()) delete(shareTokensRef.document(trip.shareToken))
+            }
+            members.forEach { member ->
+                delete(userTrips(member.id).document(tripId))
+                delete(member.reference)
+            }
+            expenses.forEach { delete(it.reference) }
+            logs.forEach { delete(it.reference) }
+            delete(tripsRef.document(tripId))
+        }.commit().await()
     }
 
     override fun addActivity(tripId: String, dayIndex: Int, activity: TripActivity): Flow<NetworkResult<Unit>> = callbackFlow {
@@ -387,70 +456,131 @@ class TripRepositoryImpl @Inject constructor(
 
     override fun addExpense(expense: Expense): Flow<NetworkResult<Unit>> = callbackFlow {
         trySend(NetworkResult.Loading)
-        val expenseId = expense.id.ifEmpty { expensesRef.document().id }
-        val finalExpense = expense.copy(id = expenseId)
-        expensesRef.document(expenseId).set(finalExpense)
-            .addOnSuccessListener {
+        launch {
+            val expenseId = expense.id.ifEmpty { expensesRef.document().id }
+            val finalExpense = expense.copy(id = expenseId)
+            withContext(Dispatchers.IO) {
+                expenseDao.insertExpense(finalExpense.toEntity(SyncStatus.PENDING_CREATE))
+            }
+            enqueueSync()
+            try {
+                expensesRef.document(expenseId).set(finalExpense).await()
+                withContext(Dispatchers.IO) { expenseDao.updateSyncStatus(expenseId, SyncStatus.SYNCED) }
                 trySend(NetworkResult.Success(Unit))
+            } catch (e: Exception) {
+                // The local outbox is the accepted result; WorkManager will retry it.
+                android.util.Log.w("TripRepo", "Expense queued for sync", e)
+                trySend(NetworkResult.Success(Unit))
+            } finally {
                 close()
             }
-            .addOnFailureListener { e ->
-                trySend(NetworkResult.Error("Loi luu chi tieu: ${e.message}"))
-                close()
-            }
+        }
         awaitClose()
     }
 
     override fun updateExpense(expense: Expense): Flow<NetworkResult<Unit>> = callbackFlow {
         trySend(NetworkResult.Loading)
-        expensesRef.document(expense.id).set(expense)
-            .addOnSuccessListener {
+        launch {
+            val previous = withContext(Dispatchers.IO) { expenseDao.getExpenseById(expense.id) }
+            val status = if (previous?.syncStatus == SyncStatus.PENDING_CREATE) {
+                SyncStatus.PENDING_CREATE
+            } else {
+                SyncStatus.PENDING_UPDATE
+            }
+            withContext(Dispatchers.IO) { expenseDao.insertExpense(expense.toEntity(status)) }
+            enqueueSync()
+            try {
+                expensesRef.document(expense.id).set(expense).await()
+                withContext(Dispatchers.IO) { expenseDao.updateSyncStatus(expense.id, SyncStatus.SYNCED) }
                 trySend(NetworkResult.Success(Unit))
+            } catch (e: Exception) {
+                android.util.Log.w("TripRepo", "Expense update queued for sync", e)
+                trySend(NetworkResult.Success(Unit))
+            } finally {
                 close()
             }
-            .addOnFailureListener { e ->
-                trySend(NetworkResult.Error("Loi cap nhat chi tieu: ${e.message}"))
-                close()
-            }
+        }
         awaitClose()
     }
 
     override fun deleteExpense(expenseId: String): Flow<NetworkResult<Unit>> = callbackFlow {
         trySend(NetworkResult.Loading)
-        expensesRef.document(expenseId).delete()
-            .addOnSuccessListener {
+        launch {
+            val cachedExpense = withContext(Dispatchers.IO) { expenseDao.getExpenseById(expenseId) }
+            if (cachedExpense?.syncStatus == SyncStatus.PENDING_CREATE) {
+                // It has never reached the server, so cancelling the outbox row is sufficient.
+                withContext(Dispatchers.IO) { expenseDao.deleteExpense(expenseId) }
                 trySend(NetworkResult.Success(Unit))
                 close()
+                return@launch
             }
-            .addOnFailureListener {
-                trySend(NetworkResult.Error("Loi xoa chi tieu"))
+
+            if (cachedExpense != null) {
+                withContext(Dispatchers.IO) {
+                    expenseDao.insertExpense(cachedExpense.copy(syncStatus = SyncStatus.PENDING_DELETE))
+                }
+                enqueueSync()
+            }
+            try {
+                expensesRef.document(expenseId).delete().await()
+                withContext(Dispatchers.IO) { expenseDao.deleteExpense(expenseId) }
+                trySend(NetworkResult.Success(Unit))
+            } catch (e: Exception) {
+                if (cachedExpense != null) {
+                    android.util.Log.w("TripRepo", "Expense deletion queued for sync", e)
+                    trySend(NetworkResult.Success(Unit))
+                } else {
+                    trySend(NetworkResult.Error("Loi xoa chi tieu: ${e.message}"))
+                }
+            } finally {
                 close()
             }
+        }
         awaitClose()
     }
 
     override fun getTripExpenses(tripId: String): Flow<NetworkResult<List<Expense>>> = callbackFlow {
         trySend(NetworkResult.Loading)
+        val localCacheJob = launch {
+            expenseDao.observeExpensesForTrip(tripId).collect { entities ->
+                trySend(NetworkResult.Success(entities.map { it.toDomainModel() }))
+            }
+        }
         val registration = expensesRef.whereEqualTo("tripId", tripId).addSnapshotListener { snapshot, error ->
             if (error != null) {
-                trySend(NetworkResult.Error("Loi tai chi tieu: ${error.message}"))
+                android.util.Log.w("TripRepo", "Trip expense listener unavailable: ${error.message}")
                 return@addSnapshotListener
             }
             try {
                 val list = snapshot?.documents?.mapNotNull { it.toObject(Expense::class.java)?.copy(id = it.id) }.orEmpty()
-                trySend(NetworkResult.Success(list))
+                launch {
+                    withContext(Dispatchers.IO) {
+                        expenseDao.reconcileRemoteExpensesForTrip(
+                            tripId,
+                            list.map { it.toEntity(SyncStatus.SYNCED) }
+                        )
+                    }
+                }
             } catch (e: Exception) {
                 android.util.Log.e("TripRepo", "Error mapping expenses for trip $tripId", e)
             }
         }
-        awaitClose { registration.remove() }
+        awaitClose {
+            localCacheJob.cancel()
+            registration.remove()
+        }
     }
 
     override fun getAllExpenses(userId: String): Flow<NetworkResult<List<Expense>>> = callbackFlow {
         trySend(NetworkResult.Loading)
+        val localCacheJob = launch {
+            expenseDao.observeExpensesForUser(userId).collect { entities ->
+                trySend(NetworkResult.Success(entities.map { it.toDomainModel() }))
+            }
+        }
         val registration = expensesRef.whereEqualTo("userId", userId).addSnapshotListener { snapshot, error ->
             if (error != null) {
-                trySend(NetworkResult.Error(error.message ?: "Loi tai chi tieu"))
+                android.util.Log.w("TripRepo", "All-expenses listener unavailable: ${error.message}")
                 return@addSnapshotListener
             }
             try {
@@ -458,12 +588,22 @@ class TripRepositoryImpl @Inject constructor(
                     ?.mapNotNull { it.toObject(Expense::class.java)?.copy(id = it.id) }
                     ?.sortedByDescending { it.date }
                     .orEmpty()
-                trySend(NetworkResult.Success(list))
+                launch {
+                    withContext(Dispatchers.IO) {
+                        expenseDao.reconcileRemoteExpensesForUser(
+                            userId,
+                            list.map { it.toEntity(SyncStatus.SYNCED) }
+                        )
+                    }
+                }
             } catch (e: Exception) {
-                trySend(NetworkResult.Error("Loi xu ly du lieu chi tieu"))
+                android.util.Log.e("TripRepo", "Error mapping all expenses", e)
             }
         }
-        awaitClose { registration.remove() }
+        awaitClose {
+            localCacheJob.cancel()
+            registration.remove()
+        }
     }
 
     override fun addGalleryPhoto(tripId: String, photoUrl: String): Flow<NetworkResult<Unit>> = callbackFlow {

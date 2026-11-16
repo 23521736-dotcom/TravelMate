@@ -19,3 +19,22 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Firestore maps these data classes through reflection. Their field names must
+# remain stable in minified builds.
+-keep class com.example.travelmate.domain.model.** { *; }
+
+# Retrofit reads method and parameter annotations at runtime.
+-keepattributes Signature,RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations,AnnotationDefault
+
+# JMRTD uses the SLF4J API and can run without a concrete Android binder.
+-dontwarn org.slf4j.impl.StaticLoggerBinder
+
+# Room instantiates the generated database implementation by class name.
+-keepnames class com.example.travelmate.data.local.AppDatabase
+-keep class com.example.travelmate.data.local.AppDatabase_Impl { public <init>(); }
+
+# Firebase and ML Kit instantiate registrars declared in AndroidManifest metadata.
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+    public <init>();
+}

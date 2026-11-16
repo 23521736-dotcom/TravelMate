@@ -25,6 +25,6 @@ data class User(
     val cccdDob: String? = null,
     val cccdGender: String? = null,
     val cccdAddress: String? = null,
-    val cccdPhotoBase64: String? = null,
-    val isCccdVerified: Boolean = false
+    val cccdReadAt: Long? = null,
+    val isCccdChipRead: Boolean = false
 )

@@ -14,6 +14,7 @@ import com.example.travelmate.util.NetworkResult
 import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -177,8 +178,8 @@ class AuthRepositoryImpl @Inject constructor(
                 cccdDob = data["cccdDob"] as? String,
                 cccdGender = data["cccdGender"] as? String,
                 cccdAddress = data["cccdAddress"] as? String,
-                cccdPhotoBase64 = data["cccdPhotoBase64"] as? String,
-                isCccdVerified = data["isCccdVerified"] as? Boolean ?: false
+                cccdReadAt = data["cccdReadAt"] as? Long,
+                isCccdChipRead = data["isCccdChipRead"] as? Boolean ?: false
             )
         } catch (e: Exception) {
             User(uid = uid, email = "", fullName = "User")
@@ -484,13 +485,12 @@ class AuthRepositoryImpl @Inject constructor(
         }
     }
 
-    override fun saveCccdVerification(
+    override fun saveCccdRead(
         cccdNumber: String,
         fullName: String,
         dob: String,
         gender: String,
-        address: String,
-        photoBase64: String?
+        address: String
     ): Flow<NetworkResult<User>> = flow {
         emit(NetworkResult.Loading)
         val current = preferenceDataStore.currentUser.first() ?: getCurrentUser()
@@ -505,12 +505,19 @@ class AuthRepositoryImpl @Inject constructor(
             cccdDob = dob,
             cccdGender = gender,
             cccdAddress = address,
-            cccdPhotoBase64 = photoBase64,
-            isCccdVerified = true
+            cccdReadAt = System.currentTimeMillis(),
+            isCccdChipRead = true
         )
 
         try {
             usersRef.document(current.uid).set(updatedUser, SetOptions.merge()).await()
+            // Remove data no longer needed by the simplified CCCD-reading flow.
+            usersRef.document(current.uid).update(
+                mapOf(
+                    "cccdPhotoBase64" to FieldValue.delete(),
+                    "isCccdVerified" to FieldValue.delete()
+                )
+            ).await()
             preferenceDataStore.saveUser(updatedUser)
             emit(NetworkResult.Success(updatedUser))
         } catch (e: Exception) {

@@ -1,5 +1,9 @@
 package com.example.travelmate.util
 
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
 data class ParsedCccdData(
     val docNumber: String,
     val cmndNumber: String,
@@ -9,8 +13,7 @@ data class ParsedCccdData(
     val gender: String,
     val address: String,
     val issueDateDdMmYyyy: String,
-    val expiryYyMmDd: String,
-    val rawQrString: String
+    val expiryYyMmDd: String
 )
 
 object CccdUtils {
@@ -22,10 +25,10 @@ object CccdUtils {
     fun parseCccdQr(qrText: String): ParsedCccdData? {
         val cleanText = qrText.trim().replace("\n", "").replace("\r", "")
         val parts = cleanText.split("|")
-        if (parts.size < 6) return null
+        if (parts.size < 7) return null
 
         val docNumber = parts[0].trim()
-        if (docNumber.length != 12) return null // Valid CCCD is 12 digits
+        if (!docNumber.matches(Regex("\\d{12}"))) return null
 
         val cmndNumber = parts.getOrNull(1)?.trim() ?: ""
         val fullName = parts.getOrNull(2)?.trim() ?: ""
@@ -34,19 +37,19 @@ object CccdUtils {
         val address = parts.getOrNull(5)?.trim() ?: ""
         val issueDateDdMmYyyy = parts.getOrNull(6)?.trim() ?: "" // ddMMyyyy
 
-        if (dobDdMmYyyy.length != 8) return null
+        val dobDate = parseCardDate(dobDdMmYyyy) ?: return null
+        val issueDate = parseCardDate(issueDateDdMmYyyy) ?: return null
+        if (fullName.isBlank() || gender.isBlank() || address.isBlank() || dobDate.after(issueDate) || issueDate.after(Date())) {
+            return null
+        }
 
-        val day = dobDdMmYyyy.substring(0, 2).toIntOrNull() ?: 1
-        val month = dobDdMmYyyy.substring(2, 4).toIntOrNull() ?: 1
-        val year = dobDdMmYyyy.substring(4, 8).toIntOrNull() ?: 1990
+        val day = dobDdMmYyyy.substring(0, 2).toInt()
+        val month = dobDdMmYyyy.substring(2, 4).toInt()
+        val year = dobDdMmYyyy.substring(4, 8).toInt()
 
         val dobYyMmDd = "${year.toString().takeLast(2)}${month.toString().padStart(2, '0')}${day.toString().padStart(2, '0')}"
 
-        val issueYear = if (issueDateDdMmYyyy.length == 8) {
-            issueDateDdMmYyyy.substring(4, 8).toIntOrNull() ?: 2021
-        } else {
-            2021
-        }
+        val issueYear = issueDateDdMmYyyy.substring(4, 8).toInt()
 
         val expiryYyMmDd = calculateExpiryDate(day, month, year, issueYear)
 
@@ -59,9 +62,15 @@ object CccdUtils {
             gender = gender,
             address = address,
             issueDateDdMmYyyy = issueDateDdMmYyyy,
-            expiryYyMmDd = expiryYyMmDd,
-            rawQrString = qrText
+            expiryYyMmDd = expiryYyMmDd
         )
+    }
+
+    private fun parseCardDate(value: String): Date? {
+        if (value.length != 8 || !value.all(Char::isDigit)) return null
+        return runCatching {
+            SimpleDateFormat("ddMMyyyy", Locale.US).apply { isLenient = false }.parse(value)
+        }.getOrNull()
     }
 
     /**

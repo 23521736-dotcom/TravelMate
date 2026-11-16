@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import com.example.travelmate.data.local.AppDatabase
 import com.example.travelmate.data.local.DestinationDao
+import com.example.travelmate.data.local.DatabaseMigrations
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -22,7 +23,12 @@ object DatabaseModule {
             context,
             AppDatabase::class.java,
             "travelmate_db"
-        ).fallbackToDestructiveMigration().build()
+        ).addMigrations(
+            DatabaseMigrations.MIGRATION_2_3,
+            DatabaseMigrations.MIGRATION_3_4,
+            DatabaseMigrations.MIGRATION_4_5,
+            DatabaseMigrations.MIGRATION_5_6
+        ).build()
     }
 
     @Provides

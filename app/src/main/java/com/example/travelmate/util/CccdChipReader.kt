@@ -1,22 +1,18 @@
 package com.example.travelmate.util
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.nfc.tech.IsoDep
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jmrtd.BACKey
 import org.jmrtd.PassportService
 import org.jmrtd.lds.icao.DG1File
-import org.jmrtd.lds.icao.DG2File
 import net.sf.scuba.smartcards.CardService
 
 data class CccdChipResult(
     val docNumber: String,
     val fullName: String,
     val dob: String,
-    val gender: String,
-    val faceBitmap: Bitmap?
+    val gender: String
 )
 
 object CccdChipReader {
@@ -59,7 +55,7 @@ object CccdChipReader {
                     bacSuccess = true
                     break
                 } catch (bacErr: Exception) {
-                    android.util.Log.w("CccdChipReader", "BAC attempt failed for expiry ${bacKey.dateOfExpiry}: ${bacErr.message}")
+                    android.util.Log.w("CccdChipReader", "BAC attempt failed", bacErr)
                 }
             }
 
@@ -67,72 +63,37 @@ object CccdChipReader {
                 return@withContext Result.failure(Exception("Sai khóa xác thực BAC. Vui lòng kiểm tra lại mã QR."))
             }
 
-            // Read EF.DG1 (Data Group 1)
-            var readFullName = parsedQr.fullName
-            try {
+            // DG1 is required. BAC alone only opens the chip; compare its immutable
+            // document number and date of birth with the QR before accepting data.
+            val (chipDocNumber, chipDobYyMmDd) = try {
                 val dg1InputStream = passportService.getInputStream(PassportService.EF_DG1)
                 val dg1File = DG1File(dg1InputStream)
                 val mrzInfo = dg1File.mrzInfo
-                val primaryName = mrzInfo.primaryIdentifier?.replace("<", " ")?.trim() ?: ""
-                val secondaryName = mrzInfo.secondaryIdentifier?.replace("<", " ")?.trim() ?: ""
-                val mrzName = "$secondaryName $primaryName".trim()
-                if (mrzName.isNotBlank()) {
-                    readFullName = mrzName
-                }
+                val documentNumber = mrzInfo.documentNumber.replace("<", "").trim()
+                val dateOfBirth = mrzInfo.dateOfBirth
+                Pair(documentNumber, dateOfBirth)
             } catch (e: Exception) {
-                android.util.Log.w("CccdChipReader", "Could not read EF.DG1: ${e.message}")
+                return@withContext Result.failure(Exception("Khong the doc du lieu chip CCCD", e))
             }
 
-            // Read EF.DG2 (Data Group 2 - Biometric Face Photo)
-            var faceBitmap: Bitmap? = null
-            try {
-                val dg2InputStream = passportService.getInputStream(PassportService.EF_DG2)
-                val dg2File = DG2File(dg2InputStream)
-                val faceInfos = dg2File.faceInfos
-                for (faceInfo in faceInfos) {
-                    for (faceImageInfo in faceInfo.faceImageInfos) {
-                        val imageInputStream = faceImageInfo.imageInputStream
-                        val imageBytes = imageInputStream.readBytes()
-                        faceBitmap = decodeJp2Image(imageBytes)
-                        if (faceBitmap != null) break
-                    }
-                    if (faceBitmap != null) break
-                }
-            } catch (e: Exception) {
-                android.util.Log.e("CccdChipReader", "Could not read EF.DG2 face photo", e)
+            if (chipDocNumber != parsedQr.docNumber || chipDobYyMmDd != parsedQr.dobYyMmDd) {
+                return@withContext Result.failure(Exception("Du lieu QR khong khop voi chip CCCD"))
             }
 
             val result = CccdChipResult(
-                docNumber = parsedQr.docNumber,
-                fullName = readFullName,
+                docNumber = chipDocNumber,
+                fullName = parsedQr.fullName,
                 dob = parsedQr.dobDdMmYyyy,
-                gender = parsedQr.gender,
-                faceBitmap = faceBitmap
+                gender = parsedQr.gender
             )
 
             Result.success(result)
         } catch (e: Exception) {
             android.util.Log.e("CccdChipReader", "Fatal error reading CCCD Chip", e)
             Result.failure(e)
+        } finally {
+            runCatching { isoDep.close() }
         }
     }
 
-    private fun decodeJp2Image(bytes: ByteArray): Bitmap? {
-        // Try Gemalto JP2 Decoder first
-        try {
-            val jp2Class = Class.forName("com.gemalto.jp2.JP2Decoder")
-            val constructor = jp2Class.getConstructor(ByteArray::class.java)
-            val decoder = constructor.newInstance(bytes)
-            val decodeMethod = jp2Class.getMethod("decode")
-            val bmp = decodeMethod.invoke(decoder) as? Bitmap
-            if (bmp != null) return bmp
-        } catch (_: Exception) { }
-
-        // Fallback to BitmapFactory
-        return try {
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        } catch (_: Exception) {
-            null
-        }
-    }
 }
