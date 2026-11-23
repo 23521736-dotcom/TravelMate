@@ -218,8 +218,27 @@ fun NavGraph(
                     onManageMembersClick = { navController.navigate(Screen.ManageMembers.createRoute(tripId)) },
                     onHistoryClick = { navController.navigate(Screen.TripHistory.createRoute(tripId)) },
                     onAddExpenseClick = { navController.navigate(Screen.AddExpense.createRoute(tripId)) },
+                    onFindStayClick = { navController.navigate(Screen.StaySearch.createRoute(tripId)) },
                     onDeleteTripSuccess = { navController.popBackStack(Screen.Main.route, false) }
                 )
+            }
+            composable(
+                route = Screen.StaySearch.route,
+                arguments = listOf(navArgument("tripId") { type = NavType.StringType })
+            ) { backStackEntry ->
+                val tripId = backStackEntry.arguments?.getString("tripId").orEmpty()
+                StaySearchScreen(
+                    tripId = tripId,
+                    onBackClick = { navController.popBackStack() },
+                    onPlaceClick = { placeId -> navController.navigate(Screen.StayDetail.createRoute(tripId, placeId)) }
+                )
+            }
+            composable(route = Screen.StayDetail.route, arguments = listOf(navArgument("tripId") { type = NavType.StringType }, navArgument("placeId") { type = NavType.StringType })) { entry ->
+                val tripId = entry.arguments?.getString("tripId").orEmpty()
+                StayDetailScreen(tripId, onBackClick = { navController.popBackStack() }, onReserveClick = { navController.navigate(Screen.SaveStay.createRoute(tripId, "old-quarter")) })
+            }
+            composable(route = Screen.SaveStay.route, arguments = listOf(navArgument("tripId") { type = NavType.StringType }, navArgument("placeId") { type = NavType.StringType })) { entry ->
+                SaveStayScreen(onBackClick = { navController.popBackStack() }, onSave = { navController.popBackStack(Screen.TripDetail.createRoute(entry.arguments?.getString("tripId").orEmpty()), false) })
             }
             composable(
                 route = Screen.ManageMembers.route,

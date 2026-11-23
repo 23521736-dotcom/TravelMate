@@ -15,6 +15,15 @@ sealed class Screen(val route: String) {
     object TripDetail : Screen("trip_detail/{tripId}") {
         fun createRoute(tripId: String) = "trip_detail/$tripId"
     }
+    object StaySearch : Screen("stay_search/{tripId}") {
+        fun createRoute(tripId: String) = "stay_search/$tripId"
+    }
+    object StayDetail : Screen("stay_detail/{tripId}/{placeId}") {
+        fun createRoute(tripId: String, placeId: String) = "stay_detail/$tripId/$placeId"
+    }
+    object SaveStay : Screen("save_stay/{tripId}/{placeId}") {
+        fun createRoute(tripId: String, placeId: String) = "save_stay/$tripId/$placeId"
+    }
     object AddExpense : Screen("add_expense?tripId={tripId}") {
         fun createRoute(tripId: String? = null) = if (tripId != null) "add_expense?tripId=$tripId" else "add_expense"
     }

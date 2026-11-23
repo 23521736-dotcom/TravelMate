@@ -64,6 +64,7 @@ fun TripDetailScreen(
     onManageMembersClick: () -> Unit,
     onHistoryClick: () -> Unit,
     onAddExpenseClick: () -> Unit,
+    onFindStayClick: () -> Unit,
     onDeleteTripSuccess: () -> Unit,
     viewModel: TripDetailViewModel = hiltViewModel()
 ) {
@@ -95,7 +96,7 @@ fun TripDetailScreen(
 
     var showDeleteDialog by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("Tổng quan", "Lịch trình", "Chi tiêu", "Ảnh")
+    val tabs = listOf("Tổng quan", "Lịch trình", "Lưu trú", "Chi tiêu", "Ảnh")
 
     // State to trigger Add/Edit Activity dialog
     var showActivityDialog by remember { mutableStateOf(false) }
@@ -284,7 +285,8 @@ fun TripDetailScreen(
                             members = uiState.members,
                             currentUserMember = uiState.currentUserMember,
                             canEdit = canEdit,
-                            onAddExpense = { selectedTab = 2 },
+                            onAddExpense = { selectedTab = 3 },
+                            onFindStay = onFindStayClick,
                             onAddActivity = { 
                                 selectedDayIndexForActivity = 0
                                 showActivityDialog = true
@@ -308,7 +310,8 @@ fun TripDetailScreen(
                                 onDeleteActivity = { day, id -> viewModel.deleteActivity(day, id) }
                             )
                         }
-                        2 -> ExpensesTabContentHighFidelity(
+                        2 -> StayTab(onFindPlaceClick = onFindStayClick)
+                        3 -> ExpensesTabContentHighFidelity(
                             trip = trip,
                             totalSpent = uiState.totalSpent,
                             expenses = uiState.expenses,
@@ -316,7 +319,7 @@ fun TripDetailScreen(
                             onAddClick = { onAddExpenseClick() },
                             onDeleteExpense = { id -> viewModel.deleteExpense(id) }
                         )
-                        3 -> PhotosTab(
+                        4 -> PhotosTab(
                             urls = trip?.galleryUrls ?: emptyList(),
                             canEdit = canEdit,
                             isUploading = uiState.isUploadingGallery,
@@ -343,7 +346,7 @@ fun TripDetailScreen(
 }
 
 @Composable
-fun OverviewTab(trip: com.example.travelmate.domain.model.Trip?, totalSpent: Double, expenses: List<Expense>, members: List<com.example.travelmate.domain.model.TripMember>, currentUserMember: com.example.travelmate.domain.model.TripMember?, canEdit: Boolean, onAddExpense: () -> Unit, onAddActivity: () -> Unit) {
+fun OverviewTab(trip: com.example.travelmate.domain.model.Trip?, totalSpent: Double, expenses: List<Expense>, members: List<com.example.travelmate.domain.model.TripMember>, currentUserMember: com.example.travelmate.domain.model.TripMember?, canEdit: Boolean, onAddExpense: () -> Unit, onFindStay: () -> Unit, onAddActivity: () -> Unit) {
     Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
         // Budget Overview Card
         DetailCard {
@@ -376,6 +379,10 @@ fun OverviewTab(trip: com.example.travelmate.domain.model.Trip?, totalSpent: Dou
                 Text(text = "Ngân sách: ${String.format(Locale.US, "%,.1fM đ", (trip?.budgetAmount ?: 0.0) / 1000000)}", fontSize = 10.sp, color = GrayText)
             }
         }
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        StayOverviewCard(onFindStay = onFindStay)
 
         Spacer(modifier = Modifier.height(20.dp))
 
