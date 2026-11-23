@@ -506,7 +506,7 @@ class AuthRepositoryImpl @Inject constructor(
             cccdGender = gender,
             cccdAddress = address,
             cccdReadAt = System.currentTimeMillis(),
-            isCccdChipRead = true
+            isCccdChipRead = false
         )
 
         try {

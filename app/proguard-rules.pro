@@ -27,9 +27,6 @@
 # Retrofit reads method and parameter annotations at runtime.
 -keepattributes Signature,RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations,AnnotationDefault
 
-# JMRTD uses the SLF4J API and can run without a concrete Android binder.
--dontwarn org.slf4j.impl.StaticLoggerBinder
-
 # Room instantiates the generated database implementation by class name.
 -keepnames class com.example.travelmate.data.local.AppDatabase
 -keep class com.example.travelmate.data.local.AppDatabase_Impl { public <init>(); }

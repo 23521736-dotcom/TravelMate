@@ -145,10 +145,6 @@ dependencies {
     // ML Kit Barcode Scanning
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
 
-    // NFC & Passport Reader (JMRTD + Scuba)
-    implementation("org.jmrtd:jmrtd:0.7.35")
-    implementation("net.sf.scuba:scuba-sc-android:0.0.23")
-
     // Email
     implementation(libs.sun.mail)
     implementation(libs.sun.activation)

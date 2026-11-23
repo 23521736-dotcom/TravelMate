@@ -319,6 +319,10 @@ fun TripDetailScreen(
                         3 -> PhotosTab(
                             urls = trip?.galleryUrls ?: emptyList(),
                             canEdit = canEdit,
+                            isUploading = uiState.isUploadingGallery,
+                            uploadCompleted = uiState.galleryUploadCompleted,
+                            uploadTotal = uiState.galleryUploadTotal,
+                            uploadMessage = uiState.galleryUploadMessage,
                             onAddPhotos = { uris ->
                                 if (uris.isNotEmpty()) {
                                     viewModel.addPhotosWithUris(context, uris)
@@ -692,11 +696,22 @@ fun ExpensesTabContentHighFidelity(
 }
 
 @Composable
-fun PhotosTab(urls: List<String>, canEdit: Boolean, onAddPhotos: (List<android.net.Uri>) -> Unit, onDeletePhoto: (String) -> Unit, onPhotoClick: (String) -> Unit) {
+fun PhotosTab(
+    urls: List<String>,
+    canEdit: Boolean,
+    isUploading: Boolean,
+    uploadCompleted: Int,
+    uploadTotal: Int,
+    uploadMessage: String?,
+    onAddPhotos: (List<android.net.Uri>) -> Unit,
+    onDeletePhoto: (String) -> Unit,
+    onPhotoClick: (String) -> Unit
+) {
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(),
         onResult = { uris ->
             if (uris.isNotEmpty()) {
+                android.util.Log.i("TripDetailScreen", "Selected ${uris.size} gallery image(s)")
                 onAddPhotos(uris)
             }
         }
@@ -712,15 +727,40 @@ fun PhotosTab(urls: List<String>, canEdit: Boolean, onAddPhotos: (List<android.n
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                         )
                     }, 
+                    enabled = !isUploading,
                     shape = RoundedCornerShape(12.dp), 
                     colors = ButtonDefaults.buttonColors(containerColor = BluePrimary)
                 ) {
                     Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text(" Tải lên")
+                    Text(if (isUploading) " Đang tải..." else " Tải lên")
                 }
             }
         }
         Spacer(modifier = Modifier.height(16.dp))
+
+        if (isUploading && uploadTotal > 0) {
+            Text(
+                text = "Đang xử lý ảnh $uploadCompleted/$uploadTotal…",
+                color = BluePrimary,
+                fontSize = 13.sp
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            LinearProgressIndicator(
+                progress = { uploadCompleted.toFloat() / uploadTotal.toFloat() },
+                modifier = Modifier.fillMaxWidth(),
+                color = BluePrimary
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+
+        if (!uploadMessage.isNullOrBlank()) {
+            Text(
+                text = uploadMessage,
+                color = if (uploadMessage.startsWith("Không thể") || uploadMessage.contains("lỗi", ignoreCase = true)) MaterialTheme.colorScheme.error else BluePrimary,
+                fontSize = 13.sp
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+        }
         
         if (urls.isEmpty()) {
             EmptyStateView(icon = Icons.Default.PhotoLibrary, message = "Chưa có ảnh nào trong bộ sưu tập.")

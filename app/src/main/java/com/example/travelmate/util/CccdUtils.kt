@@ -16,6 +16,14 @@ data class ParsedCccdData(
     val expiryYyMmDd: String
 )
 
+/** Information read directly from a valid CCCD QR code. */
+data class CccdScanResult(
+    val docNumber: String,
+    val fullName: String,
+    val dob: String,
+    val gender: String
+)
+
 object CccdUtils {
 
     /**

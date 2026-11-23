@@ -71,9 +71,9 @@ object ImageCompressor {
             bitmap.compress(Bitmap.CompressFormat.JPEG, quality, outputStream)
             val bytes = outputStream.toByteArray()
 
-            // 6. Explicitly recycle bitmap to free C++ Native Heap memory immediately
+            // 6. Release the bitmap. Let ART decide when to run GC; forcing it after every
+            // image causes visible pauses when the user selects a batch of photos.
             bitmap.recycle()
-            System.gc()
 
             bytes
         } catch (e: Exception) {

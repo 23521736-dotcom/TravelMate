@@ -204,14 +204,14 @@ fun ProfileScreen(
 
         Column(modifier = Modifier.padding(24.dp)) {
 
-            // CCCD information read from QR and chip NFC.
-            if (user?.isCccdChipRead == true) {
+            // CCCD information is read and stored from its front-side QR code.
+            if (!user?.cccdNumber.isNullOrBlank()) {
                 Text(text = "Thông tin CCCD", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                 Spacer(modifier = Modifier.height(12.dp))
                 CccdReadCard(user = user, onRescanClick = { showCccdScanner = true })
                 Spacer(modifier = Modifier.height(24.dp))
             } else {
-                MenuItem(icon = Icons.Default.Badge, title = "Đọc CCCD gắn chip (QR + NFC)", onClick = {
+                MenuItem(icon = Icons.Default.QrCodeScanner, title = "Quét mã QR CCCD", onClick = {
                     showCccdScanner = true
                 })
             }
@@ -291,10 +291,15 @@ fun CccdReadCard(user: User, onRescanClick: () -> Unit) {
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.Nfc, contentDescription = null, tint = Color(0xFF2E7D32), modifier = Modifier.size(16.dp))
+                        Icon(
+                            Icons.Default.QrCodeScanner,
+                            contentDescription = null,
+                            tint = Color(0xFF2E7D32),
+                            modifier = Modifier.size(16.dp)
+                        )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = "Đã đọc chip CCCD",
+                            text = "Đã quét mã QR CCCD",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFF2E7D32)

@@ -26,7 +26,11 @@ data class TripDetailUiState(
     val totalSpent: Double = 0.0,
     val logs: List<TripLog> = emptyList(),
     val isLoading: Boolean = false,
-    val error: String? = null
+    val error: String? = null,
+    val isUploadingGallery: Boolean = false,
+    val galleryUploadCompleted: Int = 0,
+    val galleryUploadTotal: Int = 0,
+    val galleryUploadMessage: String? = null
 )
 
 @HiltViewModel
@@ -314,18 +318,30 @@ class TripDetailViewModel @Inject constructor(
 
     fun addPhotosWithUris(context: android.content.Context, uris: List<android.net.Uri>) {
         val tripId = _uiState.value.trip?.id ?: return
+        if (uris.isEmpty()) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
+            _uiState.update {
+                it.copy(
+                    isUploadingGallery = true,
+                    galleryUploadCompleted = 0,
+                    galleryUploadTotal = uris.size,
+                    galleryUploadMessage = null
+                )
+            }
             var successCount = 0
+            val failures = mutableListOf<String>()
 
-            for (uri in uris) {
+            uris.forEachIndexed { index, uri ->
+                android.util.Log.i("TripDetailVM", "Preparing gallery image ${index + 1}/${uris.size}: $uri")
                 val compressedBytes = com.example.travelmate.util.ImageCompressor.compressImageUri(
                     context = context,
                     uri = uri,
                     maxDimension = 1200,
                     quality = 80
                 )
-                if (compressedBytes != null) {
+                if (compressedBytes == null) {
+                    failures += "Ảnh ${index + 1} không thể đọc hoặc nén"
+                } else {
                     val path = "gallery/$tripId/${UUID.randomUUID()}.jpg"
                     try {
                         val uploadResult = tripRepository.uploadImage(path, compressedBytes)
@@ -338,20 +354,42 @@ class TripDetailViewModel @Inject constructor(
                             
                             if (addResult is NetworkResult.Success) {
                                 successCount++
+                                // Do not wait for the Firestore snapshot listener before showing the image.
+                                _uiState.update { state ->
+                                    val currentTrip = state.trip
+                                    if (currentTrip == null || photoUrl in currentTrip.galleryUrls) state
+                                    else state.copy(trip = currentTrip.copy(galleryUrls = currentTrip.galleryUrls + photoUrl))
+                                }
+                            } else if (addResult is NetworkResult.Error) {
+                                failures += "Ảnh ${index + 1}: ${addResult.message}"
                             }
+                        } else if (uploadResult is NetworkResult.Error) {
+                            failures += "Ảnh ${index + 1}: ${uploadResult.message}"
                         }
                     } catch (e: Exception) {
-                        android.util.Log.e("TripDetailVM", "Error uploading gallery photo: ${e.message}", e)
+                        android.util.Log.e("TripDetailVM", "Error uploading gallery photo ${index + 1}", e)
+                        failures += "Ảnh ${index + 1}: ${e.message ?: "lỗi tải lên"}"
                     }
                 }
+
+                _uiState.update { it.copy(galleryUploadCompleted = index + 1) }
             }
 
             if (successCount > 0) {
                 logAction(TripLog.ACTION_UPDATE_TRIP, "Đã thêm $successCount ảnh vào bộ sưu tập")
             }
 
-            _uiState.update { it.copy(isLoading = false) }
-            getTrip(tripId)
+            val message = when {
+                successCount == uris.size -> "Đã tải lên $successCount ảnh."
+                successCount > 0 -> "Đã tải lên $successCount/${uris.size} ảnh. ${failures.firstOrNull().orEmpty()}"
+                else -> failures.firstOrNull() ?: "Không thể tải ảnh. Vui lòng thử lại."
+            }
+            _uiState.update {
+                it.copy(
+                    isUploadingGallery = false,
+                    galleryUploadMessage = message
+                )
+            }
         }
     }
 
