@@ -6,6 +6,7 @@ import com.example.travelmate.util.NetworkResult
 import kotlinx.coroutines.flow.Flow
 
 interface DestinationRepository {
+    fun resolveDestination(id: String): Flow<NetworkResult<Destination>>
     fun getDestinations(): Flow<NetworkResult<List<Destination>>>
     fun getDestinationById(id: String): Flow<NetworkResult<Destination>>
     fun getRecommendedDestinations(limit: Int = 10): Flow<NetworkResult<List<Destination>>>

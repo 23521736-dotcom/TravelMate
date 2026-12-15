@@ -177,7 +177,7 @@ fun PlanTripScreen(
                 }
             }
             
-            if (uiState.isLoading) {
+            if (uiState.isLoading || uiState.isResolvingDestination) {
                 Box(modifier = Modifier.weight(if (currentStep > 1) 2f else 1f).height(56.dp), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = BluePrimary)
                 }

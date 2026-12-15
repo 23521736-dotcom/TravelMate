@@ -18,7 +18,9 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
@@ -40,7 +42,7 @@ class TripRepositoryImpl @Inject constructor(
     private val supabaseService: SupabaseService,
     private val tripDao: TripDao,
     private val expenseDao: ExpenseDao,
-    @ApplicationContext private val context: Context
+    @param:ApplicationContext private val context: Context
 ) : TripRepository {
 
     private val tripsRef = firestore.collection("trips")
@@ -64,6 +66,28 @@ class TripRepositoryImpl @Inject constructor(
     private fun enqueueSync() {
         OfflineSyncScheduler.enqueue(context)
     }
+
+    override fun applyOptimizedDay(tripId: String, dayIndex: Int, expected: ItineraryDay, activities: List<TripActivity>): Flow<NetworkResult<Unit>> = kotlinx.coroutines.flow.flow {
+        emit(NetworkResult.Loading)
+        try {
+            val uid = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: error("Bạn cần đăng nhập.")
+            require(activities.size == expected.activities.size && activities.map { it.id }.distinct().size == activities.size) { "Danh sách hoạt động không hợp lệ." }
+            require(activities.map { it.copy(latitude = null, longitude = null) }.sortedBy { it.id } == expected.activities.map { it.copy(latitude = null, longitude = null) }.sortedBy { it.id }) { "Tối ưu chỉ được đổi thứ tự và bổ sung tọa độ." }
+            require(expected.activities.indices.all { expected.activities[it].time.isBlank() || activities[it].id == expected.activities[it].id }) { "Không được di chuyển hoạt động có giờ cố định." }
+            val reference = tripsRef.document(tripId)
+            firestore.runTransaction { transaction ->
+                val snapshot = transaction.get(reference)
+                val member = transaction.get(tripMembers(tripId).document(uid))
+                val trip = snapshot.toObject(Trip::class.java) ?: error("Không tìm thấy chuyến đi.")
+                require(trip.userId == uid || (member.getString("status") == "JOINED" && member.getString("role") in listOf("OWNER", "EDITOR"))) { "Bạn không có quyền sửa lịch trình." }
+                require(trip.itinerary.getOrNull(dayIndex) == expected) { "Lịch trình đã thay đổi. Đóng và mở lại để tối ưu bản mới." }
+                val itinerary = trip.itinerary.mapIndexed { index, day -> if (index == dayIndex) day.copy(activities = activities) else day }
+                transaction.update(reference, "itinerary", itinerary)
+            }.await()
+            emit(NetworkResult.Success(Unit))
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { emit(NetworkResult.Error(e.message ?: "Không lưu được phương án tối ưu.", e)) }
+    }.flowOn(Dispatchers.IO)
 
     override fun createTrip(trip: Trip): Flow<NetworkResult<String>> = callbackFlow {
         android.util.Log.d("TripRepo", "Creating trip for destination: ${trip.destination}")
@@ -191,6 +215,8 @@ class TripRepositoryImpl @Inject constructor(
                                     tripsRef.document(id).get().await().toObject(Trip::class.java)
                                         ?.copy(id = id)
                                         ?.let { it.copy(status = it.getCalculatedStatus()) }
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
                                 } catch (e: Exception) {
                                     android.util.Log.e("TripRepo", "Individual fetch error for $id", e)
                                     null
@@ -205,6 +231,8 @@ class TripRepositoryImpl @Inject constructor(
                             orderedTrips.map { it.toEntity(SyncStatus.SYNCED, userId) }
                         )
                     }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (e: Exception) {
                     android.util.Log.e("TripRepo", "Sync flow crashed", e)
                 }

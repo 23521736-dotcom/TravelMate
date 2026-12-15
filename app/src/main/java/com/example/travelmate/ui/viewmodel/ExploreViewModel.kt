@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import com.example.travelmate.domain.repository.GeoapifyRepository
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import javax.inject.Inject
 
@@ -30,6 +31,7 @@ data class ExploreUiState(
     val searchQuery: String = "",
     val searchMode: SearchMode = SearchMode.ALL,
     val isGeoapifyLoading: Boolean = false,
+    val onlineSearchError: String? = null,
     val isLoading: Boolean = false,
     val error: String? = null
 )
@@ -37,7 +39,7 @@ data class ExploreUiState(
 @HiltViewModel
 class ExploreViewModel @Inject constructor(
     private val destinationRepository: DestinationRepository,
-    private val geoapifyRepository: GeoapifyRepository
+    private val placeSearchRepository: com.example.travelmate.domain.repository.PlaceSearchRepository
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ExploreUiState())
@@ -72,29 +74,32 @@ class ExploreViewModel @Inject constructor(
     }
 
     fun onSearchQueryChange(query: String) {
-        _uiState.update { it.copy(searchQuery = query) }
+        if (_uiState.value.searchQuery == query) return
+        _uiState.update { it.copy(searchQuery = query, geoapifyDestinations = emptyList(), isGeoapifyLoading = false, onlineSearchError = null) }
         applyFilters()
         searchGeoapify(query)
     }
 
     fun onSearchModeSelect(mode: SearchMode) {
         _uiState.update { it.copy(searchMode = mode) }
+        searchGeoapify(_uiState.value.searchQuery)
     }
 
     private fun searchGeoapify(query: String) {
         geoapifyJob?.cancel()
         val trimmed = query.trim()
-        if (trimmed.length < 2) {
+        if (trimmed.length < 3 || _uiState.value.searchMode == SearchMode.FIRESTORE_ONLY) {
             _uiState.update { it.copy(geoapifyDestinations = emptyList(), isGeoapifyLoading = false) }
             return
         }
 
         geoapifyJob = viewModelScope.launch {
-            geoapifyRepository.searchPlacesOnline(trimmed).collect { result ->
+            delay(500)
+            placeSearchRepository.search(trimmed).collect { result ->
                 when (result) {
                     is NetworkResult.Loading -> _uiState.update { it.copy(isGeoapifyLoading = true) }
-                    is NetworkResult.Success -> _uiState.update { it.copy(isGeoapifyLoading = false, geoapifyDestinations = result.data) }
-                    is NetworkResult.Error -> _uiState.update { it.copy(isGeoapifyLoading = false) }
+                    is NetworkResult.Success -> _uiState.update { it.copy(isGeoapifyLoading = false, geoapifyDestinations = result.data, onlineSearchError = null) }
+                    is NetworkResult.Error -> _uiState.update { it.copy(isGeoapifyLoading = false, onlineSearchError = result.message) }
                 }
             }
         }

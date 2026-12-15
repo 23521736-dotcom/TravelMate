@@ -35,3 +35,6 @@
 -keep class * implements com.google.firebase.components.ComponentRegistrar {
     public <init>();
 }
+
+# Ktor may reference SLF4J's optional JVM logger binder. Android does not ship it.
+-dontwarn org.slf4j.impl.StaticLoggerBinder

@@ -48,9 +48,12 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import coil.compose.AsyncImage
 import com.example.travelmate.domain.model.Expense
 import com.example.travelmate.domain.model.ItineraryDay
+import com.example.travelmate.domain.model.Trip
 import com.example.travelmate.domain.model.TripActivity
+import com.example.travelmate.domain.model.Stay
 import com.example.travelmate.ui.theme.*
 import com.example.travelmate.ui.viewmodel.TripDetailViewModel
+import com.example.travelmate.ui.viewmodel.StayViewModel
 import com.example.travelmate.ui.screen.components.DetailCard
 import com.example.travelmate.ui.screen.components.ImageViewerDialog
 import java.text.SimpleDateFormat
@@ -69,6 +72,8 @@ fun TripDetailScreen(
     viewModel: TripDetailViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val stayViewModel: StayViewModel = hiltViewModel()
+    val stayState by stayViewModel.uiState.collectAsState()
     val trip = uiState.trip
     val context = LocalContext.current
 
@@ -92,6 +97,7 @@ fun TripDetailScreen(
 
     LaunchedEffect(tripId) {
         viewModel.getTrip(tripId)
+        stayViewModel.observe(tripId)
     }
 
     var showDeleteDialog by remember { mutableStateOf(false) }
@@ -287,6 +293,7 @@ fun TripDetailScreen(
                             canEdit = canEdit,
                             onAddExpense = { selectedTab = 3 },
                             onFindStay = onFindStayClick,
+                            stays = stayState.stays,
                             onAddActivity = { 
                                 selectedDayIndexForActivity = 0
                                 showActivityDialog = true
@@ -307,10 +314,18 @@ fun TripDetailScreen(
                                     showActivityDialog = true
                                 },
                                 onToggleDone = { day, id -> viewModel.toggleActivityDone(day, id) },
-                                onDeleteActivity = { day, id -> viewModel.deleteActivity(day, id) }
+                                onDeleteActivity = { day, id -> viewModel.deleteActivity(day, id) },
+                                trip = trip
                             )
                         }
-                        2 -> StayTab(onFindPlaceClick = onFindStayClick)
+                        2 -> StayTab(
+                            stays = stayState.stays,
+                            isLoading = stayState.isLoading,
+                            error = stayState.error,
+                            onFindPlaceClick = onFindStayClick,
+                            onRefresh = { stayViewModel.observe(tripId) },
+                            onRemoveStay = { stay -> stayViewModel.delete(tripId, stay.id) }
+                        )
                         3 -> ExpensesTabContentHighFidelity(
                             trip = trip,
                             totalSpent = uiState.totalSpent,
@@ -346,7 +361,7 @@ fun TripDetailScreen(
 }
 
 @Composable
-fun OverviewTab(trip: com.example.travelmate.domain.model.Trip?, totalSpent: Double, expenses: List<Expense>, members: List<com.example.travelmate.domain.model.TripMember>, currentUserMember: com.example.travelmate.domain.model.TripMember?, canEdit: Boolean, onAddExpense: () -> Unit, onFindStay: () -> Unit, onAddActivity: () -> Unit) {
+fun OverviewTab(trip: com.example.travelmate.domain.model.Trip?, totalSpent: Double, expenses: List<Expense>, members: List<com.example.travelmate.domain.model.TripMember>, currentUserMember: com.example.travelmate.domain.model.TripMember?, canEdit: Boolean, onAddExpense: () -> Unit, onFindStay: () -> Unit, onAddActivity: () -> Unit, stays: List<Stay> = emptyList()) {
     Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
         // Budget Overview Card
         DetailCard {
@@ -382,7 +397,7 @@ fun OverviewTab(trip: com.example.travelmate.domain.model.Trip?, totalSpent: Dou
 
         Spacer(modifier = Modifier.height(20.dp))
 
-        StayOverviewCard(onFindStay = onFindStay)
+        StayOverviewCard(onFindStay = onFindStay, stay = stays.firstOrNull())
 
         Spacer(modifier = Modifier.height(20.dp))
 
@@ -480,11 +495,19 @@ fun ItineraryTab(
     onAddActivityClick: (Int) -> Unit,
     onEditActivityClick: (Int, TripActivity) -> Unit,
     onToggleDone: (Int, String) -> Unit,
-    onDeleteActivity: (Int, String) -> Unit
+    onDeleteActivity: (Int, String) -> Unit,
+    trip: Trip? = null
 ) {
     var selectedDayIndex by remember { mutableIntStateOf(0) }
+    var showOptimization by remember { mutableStateOf(false) }
+    val optimizationContext = LocalContext.current
+    if (showOptimization && trip != null) com.example.travelmate.ui.components.TripOptimizationDialog(
+        trip, selectedDayIndex, onDismiss = { showOptimization = false },
+        onSaved = { android.widget.Toast.makeText(optimizationContext, "Đã áp dụng phương án vào lịch trình", android.widget.Toast.LENGTH_SHORT).show() }
+    )
 
     Column(modifier = Modifier.fillMaxSize()) {
+        if (canEdit && trip != null && itinerary.isNotEmpty()) TextButton(onClick = { showOptimization = true }) { Text("Tối ưu lộ trình ngày đang chọn") }
         if (itinerary.isEmpty()) {
             EmptyStateView(
                 icon = Icons.AutoMirrored.Filled.EventNote,

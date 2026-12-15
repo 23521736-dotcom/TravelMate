@@ -717,6 +717,14 @@ private fun calculateDistanceKm(lat1: Double, lon1: Double, lat2: Double, lon2: 
 
 @Composable
 fun MiniMapCard(destination: Destination, onDirectionsClick: () -> Unit) {
+    var showGoongMap by remember { mutableStateOf(false) }
+    val hasMapPoint = destination.latitude.isFinite() && destination.longitude.isFinite() && destination.latitude in -90.0..90.0 && destination.longitude in -180.0..180.0 && (destination.latitude != 0.0 || destination.longitude != 0.0)
+    val goongReady = com.example.travelmate.BuildConfig.GOONG_ENABLED && com.example.travelmate.BuildConfig.GOONG_MAP_TILES_KEY.isNotBlank()
+    if (showGoongMap && hasMapPoint) com.example.travelmate.ui.components.MapToolsDialog(
+        target = com.example.travelmate.ui.components.MapPin(destination.id, destination.name,
+            com.example.travelmate.domain.model.GeoPoint(destination.latitude, destination.longitude)),
+        onDismiss = { showGoongMap = false }
+    )
     val staticMapUrl = "https://maps.geoapify.com/v1/staticmap?style=osm-bright&width=600&height=300&center=lonlat:${destination.longitude},${destination.latitude}&zoom=15&marker=lonlat:${destination.longitude},${destination.latitude};color:%230284c7;size:medium&apiKey=fc415480b8b0473790661a20b28ac855"
 
     Surface(
@@ -731,7 +739,8 @@ fun MiniMapCard(destination: Destination, onDirectionsClick: () -> Unit) {
                     .fillMaxWidth()
                     .height(130.dp)
             ) {
-                AsyncImage(
+                if (!hasMapPoint) com.example.travelmate.ui.components.FeatureNotice("Chưa có vị trí địa điểm", "Bạn vẫn có thể xem thông tin. Bản đồ sẽ hiển thị khi vị trí được cập nhật.")
+                else AsyncImage(
                     model = staticMapUrl,
                     contentDescription = "Map Snapshot",
                     modifier = Modifier.fillMaxSize(),
@@ -751,7 +760,8 @@ fun MiniMapCard(destination: Destination, onDirectionsClick: () -> Unit) {
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 Button(
-                    onClick = onDirectionsClick,
+                    onClick = { if (goongReady) showGoongMap = true else onDirectionsClick() },
+                    enabled = hasMapPoint,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(46.dp),
@@ -760,8 +770,9 @@ fun MiniMapCard(destination: Destination, onDirectionsClick: () -> Unit) {
                 ) {
                     Icon(Icons.Default.Navigation, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(text = "Chỉ đường trên Google Maps", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color.White)
+                    Text(text = if (goongReady) "Bản đồ và đường đi" else "Mở ứng dụng bản đồ", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color.White)
                 }
+                if (!goongReady) TextButton(onClick = { showGoongMap = true }, enabled = hasMapPoint, modifier = Modifier.fillMaxWidth()) { Text("Xem bản đồ trong ứng dụng") }
             }
         }
     }

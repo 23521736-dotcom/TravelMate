@@ -3,8 +3,6 @@ package com.example.travelmate
 import android.app.Application
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
-import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
-import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
 import dagger.hilt.android.HiltAndroidApp
 
 import androidx.work.Configuration
@@ -31,15 +29,7 @@ class TravelMateApp : Application(), Configuration.Provider {
         
         try {
             val firebaseAppCheck = FirebaseAppCheck.getInstance()
-            if (BuildConfig.DEBUG) {
-                firebaseAppCheck.installAppCheckProviderFactory(
-                    DebugAppCheckProviderFactory.getInstance(),
-                )
-            } else {
-                firebaseAppCheck.installAppCheckProviderFactory(
-                    PlayIntegrityAppCheckProviderFactory.getInstance(),
-                )
-            }
+            AppCheckConfiguration.install(firebaseAppCheck)
         } catch (e: Exception) {
             // Log error or handle gracefully if Firebase App Check fails to initialize
             e.printStackTrace()

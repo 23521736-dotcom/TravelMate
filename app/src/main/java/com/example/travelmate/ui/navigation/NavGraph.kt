@@ -6,14 +6,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
+import androidx.hilt.navigation.compose.hiltViewModel
 import com.example.travelmate.ui.screen.*
 import com.example.travelmate.ui.viewmodel.AuthViewModel
+import com.example.travelmate.ui.viewmodel.StayViewModel
 
 @Composable
 fun NavGraph(
@@ -235,10 +238,27 @@ fun NavGraph(
             }
             composable(route = Screen.StayDetail.route, arguments = listOf(navArgument("tripId") { type = NavType.StringType }, navArgument("placeId") { type = NavType.StringType })) { entry ->
                 val tripId = entry.arguments?.getString("tripId").orEmpty()
-                StayDetailScreen(tripId, onBackClick = { navController.popBackStack() }, onReserveClick = { navController.navigate(Screen.SaveStay.createRoute(tripId, "old-quarter")) })
+                StayDetailScreen(
+                    tripId = tripId,
+                    hotelId = entry.arguments?.getString("placeId").orEmpty(),
+                    onBackClick = { navController.popBackStack() },
+                    onReserveClick = { navController.navigate(Screen.SaveStay.createRoute(tripId, entry.arguments?.getString("placeId").orEmpty())) }
+                )
             }
             composable(route = Screen.SaveStay.route, arguments = listOf(navArgument("tripId") { type = NavType.StringType }, navArgument("placeId") { type = NavType.StringType })) { entry ->
-                SaveStayScreen(onBackClick = { navController.popBackStack() }, onSave = { navController.popBackStack(Screen.TripDetail.createRoute(entry.arguments?.getString("tripId").orEmpty()), false) })
+                val tripId = entry.arguments?.getString("tripId").orEmpty()
+                val hotelId = entry.arguments?.getString("placeId").orEmpty()
+                val tripEntry = remember(tripId) { navController.getBackStackEntry(Screen.TripDetail.createRoute(tripId)) }
+                val tripStayViewModel: StayViewModel = hiltViewModel(tripEntry)
+                SaveStayScreen(
+                    tripId = tripId,
+                    hotelId = hotelId,
+                    onBackClick = { navController.popBackStack() },
+                    onSave = {
+                        tripStayViewModel.observe(tripId)
+                        navController.popBackStack(Screen.TripDetail.createRoute(tripId), false)
+                    }
+                )
             }
             composable(
                 route = Screen.ManageMembers.route,

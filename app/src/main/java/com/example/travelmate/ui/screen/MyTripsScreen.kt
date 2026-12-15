@@ -40,10 +40,6 @@ fun MyTripsScreen(
     var selectedFilter by remember { mutableStateOf("Tất cả") }
     var searchQuery by remember { mutableStateOf("") }
 
-    LaunchedEffect(Unit) {
-        viewModel.refreshTrips()
-    }
-
     Column(
         modifier = Modifier
             .fillMaxSize()

@@ -38,7 +38,7 @@ sealed class Screen(val route: String) {
     }
     object JoinTrip : Screen("join_trip")
     object DestinationDetail : Screen("destination_detail/{destinationId}") {
-        fun createRoute(destinationId: String) = "destination_detail/$destinationId"
+        fun createRoute(destinationId: String) = "destination_detail/${android.net.Uri.encode(destinationId)}"
     }
     object Notifications : Screen("notifications")
     object NotificationDetail : Screen("notification_detail/{notificationId}") {

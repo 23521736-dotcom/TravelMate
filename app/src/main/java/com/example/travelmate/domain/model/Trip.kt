@@ -1,6 +1,7 @@
 package com.example.travelmate.domain.model
 
 import com.google.firebase.firestore.PropertyName
+import com.google.firebase.firestore.Exclude
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -46,6 +47,7 @@ data class Trip(
         }
     }
 
+    @Exclude
     fun getCalculatedStatus(): String = getTripStatus(startDate, endDate)
 }
 
@@ -66,7 +68,9 @@ data class TripActivity(
     @get:PropertyName("type") @set:PropertyName("type") var type: String = "Sightseeing", // Sightseeing, Food, Activity, Transport, Shopping, Leisure, Stay
     @get:PropertyName("imageUrl") @set:PropertyName("imageUrl") var imageUrl: String? = null,
     @SerialName("isDone") @get:PropertyName("isDone") @set:PropertyName("isDone") var done: Boolean = false,
-    @get:PropertyName("linkedExpenseId") @set:PropertyName("linkedExpenseId") var linkedExpenseId: String? = null
+    @get:PropertyName("linkedExpenseId") @set:PropertyName("linkedExpenseId") var linkedExpenseId: String? = null,
+    @get:PropertyName("latitude") @set:PropertyName("latitude") var latitude: Double? = null,
+    @get:PropertyName("longitude") @set:PropertyName("longitude") var longitude: Double? = null
 ) {
     @get:com.google.firebase.firestore.Exclude
     val isDone: Boolean get() = done

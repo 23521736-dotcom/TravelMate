@@ -21,6 +21,11 @@ android {
         localProperties.load(FileInputStream(localPropertiesFile))
     }
 
+    fun quotedLocalProperty(name: String): String = localProperties.getProperty(name).orEmpty()
+        .trim().let { value ->
+            "\"${value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r")}\""
+        }
+
     defaultConfig {
         applicationId = "com.example.travelmate"
         minSdk = 24
@@ -31,6 +36,9 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // Add secrets to BuildConfig
+        buildConfigField("boolean", "GOONG_ENABLED", (localProperties.getProperty("GOONG_ENABLED")?.trim() == "true").toString())
+        buildConfigField("String", "GOONG_REST_API_KEY", quotedLocalProperty("GOONG_REST_API_KEY"))
+        buildConfigField("String", "GOONG_MAP_TILES_KEY", quotedLocalProperty("GOONG_MAP_TILES_KEY"))
         buildConfigField("String", "SENDER_EMAIL", "\"${localProperties.getProperty("SENDER_EMAIL") ?: ""}\"")
         buildConfigField("String", "SENDER_PASSWORD", "\"${localProperties.getProperty("SENDER_PASSWORD") ?: ""}\"")
         buildConfigField("String", "GROQ_API_KEY", "\"${localProperties.getProperty("GROQ_API_KEY") ?: ""}\"")
@@ -42,7 +50,8 @@ android {
 
     buildTypes {
         debug {
-            isMinifyEnabled = true
+            // Preserve debug/test method boundaries; release still verifies shrinking with R8.
+            isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -83,6 +92,7 @@ android {
 }
 
 dependencies {
+    implementation("org.maplibre.gl:android-sdk:11.8.0")
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)

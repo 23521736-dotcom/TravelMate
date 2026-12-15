@@ -10,6 +10,7 @@ import com.example.travelmate.data.remote.ImageSearchApiService
 import com.example.travelmate.domain.model.Destination
 import com.example.travelmate.domain.repository.GeoapifyRepository
 import com.example.travelmate.util.NetworkResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -39,12 +40,13 @@ class GeoapifyRepositoryImpl @Inject constructor(
             val response = apiService.searchPlaces(text = trimmed, apiKey = geoapifyKey, limit = 10, lang = "vi")
             val destinations = response.features.map { feature ->
                 val basicDest = feature.toDestination(geoapifyKey)
-                val photoUrl = fetchImageForPlace(basicDest.name)
-                val fullDest = feature.toDestination(geoapifyKey, photoUrl)
-                destinationDao.insertDestination(fullDest.toEntity())
-                fullDest
+                val cached = destinationDao.getDestinationByIdSync(basicDest.id)
+                if (cached == null) destinationDao.insertDestination(basicDest.toEntity())
+                basicDest.copy(coverImage = cached?.coverImage, imageUrls = cached?.imageUrls.orEmpty())
             }
             emit(NetworkResult.Success(destinations))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("GeoapifyRepo", "Error searching Geoapify", e)
             emit(NetworkResult.Error(e.localizedMessage ?: e.message ?: "Lỗi kết nối Geoapify API"))
@@ -66,10 +68,15 @@ class GeoapifyRepositoryImpl @Inject constructor(
             if (feature != null) {
                 val basicDest = feature.toDestination(geoapifyKey)
                 val finalDest = basicDest.copy(id = placeId)
-                if (cachedEntity == null) {
+                if (cachedEntity == null || cachedEntity.coverImage.isNullOrBlank()) {
                     val photoUrl = fetchImageForPlace(finalDest.name)
                     val fullDest = feature.toDestination(geoapifyKey, photoUrl).copy(id = placeId)
-                    destinationDao.insertDestination(fullDest.toEntity())
+                    destinationDao.insertDestination(fullDest.toEntity().copy(
+                        wikiDescription = cachedEntity?.wikiDescription,
+                        wikiArticleUrl = cachedEntity?.wikiArticleUrl,
+                        wikiLastUpdated = cachedEntity?.wikiLastUpdated ?: 0L,
+                        isSavedOffline = cachedEntity?.isSavedOffline ?: false
+                    ))
                     emit(NetworkResult.Success(fullDest))
                 } else {
                     emit(NetworkResult.Success(finalDest))
@@ -79,6 +86,8 @@ class GeoapifyRepositoryImpl @Inject constructor(
             } else {
                 emit(NetworkResult.Error("Không tìm thấy thông tin chi tiết địa điểm từ Geoapify"))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("GeoapifyRepo", "Error fetching place details", e)
             if (cachedEntity != null) {
@@ -109,6 +118,8 @@ class GeoapifyRepositoryImpl @Inject constructor(
                 }
             }
             emit(NetworkResult.Success(destinations))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("GeoapifyRepo", "Error fetching nearby places", e)
             emit(NetworkResult.Error(e.localizedMessage ?: e.message ?: "Lỗi tải điểm tham quan lân cận"))
@@ -129,6 +140,8 @@ class GeoapifyRepositoryImpl @Inject constructor(
             )
             val url = unsplashResp.results.firstOrNull()?.urls?.regular
             if (!url.isNullOrEmpty()) return url
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.w("GeoapifyRepo", "Unsplash API failed: ${e.message}")
         }
@@ -140,6 +153,8 @@ class GeoapifyRepositoryImpl @Inject constructor(
             )
             val url = pixabayResp.hits.firstOrNull()?.largeImageURL
             if (!url.isNullOrEmpty()) return url
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.w("GeoapifyRepo", "Pixabay API failed: ${e.message}")
         }

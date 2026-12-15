@@ -1,6 +1,7 @@
 package com.example.travelmate.di
 
 import com.example.travelmate.data.remote.GroqApiService
+import com.example.travelmate.data.remote.NuiteeGatewayApi
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import dagger.Module
 import dagger.Provides
@@ -21,17 +22,35 @@ import javax.inject.Singleton
 @InstallIn(SingletonComponent::class)
 object NetworkModule {
 
+    private const val SUPABASE_URL = "https://rbugosbyvqdhlmxmucuz.supabase.co"
+
     @Provides
     @Singleton
     fun provideSupabaseClient(): SupabaseClient {
         return createSupabaseClient(
-            supabaseUrl = "https://rbugosbyvqdhlmxmucuz.supabase.co",
+            supabaseUrl = SUPABASE_URL,
             supabaseKey = "sb_publishable_vzFri5feKztHghCs5civhw_w_M0Fa3y"
         ) {
             install(Postgrest)
             install(Storage)
         }
     }
+
+    @Provides
+    @Singleton
+    @javax.inject.Named("NuiteeGatewayRetrofit")
+    fun provideNuiteeGatewayRetrofit(okHttpClient: OkHttpClient, json: Json): Retrofit =
+        Retrofit.Builder()
+            .baseUrl("$SUPABASE_URL/functions/v1/")
+            .client(okHttpClient)
+            .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+            .build()
+
+    @Provides
+    @Singleton
+    fun provideNuiteeGatewayApi(
+        @javax.inject.Named("NuiteeGatewayRetrofit") retrofit: Retrofit
+    ): NuiteeGatewayApi = retrofit.create(NuiteeGatewayApi::class.java)
 
     @Provides
     @Singleton

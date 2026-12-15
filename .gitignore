@@ -1,7 +1,11 @@
 *.iml
 .gradle
+/.kotlin/
 /local.properties
 .env*
+/functions/.env*
+/functions/lib/
+/functions/node_modules/
 google-services.json
 serviceAccountKey.json
 /.idea/caches

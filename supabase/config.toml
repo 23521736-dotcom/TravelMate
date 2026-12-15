@@ -1,0 +1,4 @@
+project_id = "rbugosbyvqdhlmxmucuz"
+
+[functions.nuitee-gateway]
+verify_jwt = false

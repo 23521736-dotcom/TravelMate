@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Local HTTPS inspection requires a CA explicitly installed on the debug device.
+         Keep the exception restricted to Goong; release never packages this resource. -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">goong.io</domain>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </domain-config>
+</network-security-config>

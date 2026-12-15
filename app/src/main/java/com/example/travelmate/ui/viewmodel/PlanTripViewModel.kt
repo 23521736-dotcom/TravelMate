@@ -12,6 +12,7 @@ import com.example.travelmate.domain.repository.GeoapifyRepository
 import com.example.travelmate.util.NetworkResult
 import com.example.travelmate.util.normalizeVietnamese
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -38,6 +39,7 @@ data class PlanTripUiState(
     val budgetAmount: String = "0",
     val budgetLevel: String = "Mid-range",
     val isLoading: Boolean = false,
+    val isResolvingDestination: Boolean = false,
     val isSuccess: Boolean = false,
     val createdTripId: String? = null,
     val error: String? = null
@@ -48,7 +50,7 @@ class PlanTripViewModel @Inject constructor(
     private val tripRepository: TripRepository,
     private val authRepository: AuthRepository,
     private val destinationRepository: DestinationRepository,
-    private val geoapifyRepository: GeoapifyRepository
+    private val placeSearchRepository: com.example.travelmate.domain.repository.PlaceSearchRepository
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(PlanTripUiState())
@@ -82,6 +84,7 @@ class PlanTripViewModel @Inject constructor(
     fun onTripNameChange(name: String) = _uiState.update { it.copy(tripName = name, error = null) }
     
     fun onDestinationQueryChange(query: String) {
+        if (_uiState.value.destination == query) return
         val normalizedQuery = query.normalizeVietnamese()
         _uiState.update { state ->
             val localFiltered = if (query.isEmpty()) emptyList() 
@@ -89,29 +92,52 @@ class PlanTripViewModel @Inject constructor(
                 it.name.normalizeVietnamese().contains(normalizedQuery) || 
                 it.location.normalizeVietnamese().contains(normalizedQuery) 
             }
-            state.copy(destination = query, filteredDestinations = localFiltered, error = null)
+            state.copy(destination = query, destinationId = "", coverImageUrl = "", isResolvingDestination = false, filteredDestinations = localFiltered, error = null)
         }
 
         geoapifyJob?.cancel()
+        selectionJob?.cancel()
         val trimmed = query.trim()
-        if (trimmed.length >= 2) {
+        if (trimmed.length >= 3) {
             geoapifyJob = viewModelScope.launch {
-                geoapifyRepository.searchPlacesOnline(trimmed).collect { result ->
+                delay(500)
+                placeSearchRepository.search(trimmed).collect { result ->
                     if (result is NetworkResult.Success) {
                         _uiState.update { state ->
-                            val currentFiltered = state.filteredDestinations.filter { !it.id.startsWith("geoapify_") }
+                            val currentFiltered = state.filteredDestinations.filter { !it.id.startsWith("geoapify_") && !it.id.startsWith("goong_") }
                             state.copy(filteredDestinations = (currentFiltered + result.data).distinctBy { it.id })
                         }
+                    } else if (result is NetworkResult.Error) {
+                        _uiState.update { it.copy(error = result.message) }
                     }
                 }
             }
         }
     }
 
+    private var selectionJob: Job? = null
     fun selectDestination(dest: Destination) {
+        geoapifyJob?.cancel()
+        selectionJob?.cancel()
+        if (dest.id.startsWith("goong_")) {
+            _uiState.update { it.copy(destination = dest.name, destinationId = "", isResolvingDestination = true, error = null) }
+            selectionJob = viewModelScope.launch {
+                destinationRepository.resolveDestination(dest.id).collect { result ->
+                    when (result) {
+                        is NetworkResult.Success -> applySelectedDestination(result.data)
+                        is NetworkResult.Error -> _uiState.update { it.copy(error = result.message, isResolvingDestination = false) }
+                        is NetworkResult.Loading -> Unit
+                    }
+                }
+            }
+        } else applySelectedDestination(dest)
+    }
+
+    private fun applySelectedDestination(dest: Destination) {
         _uiState.update { it.copy(
             destination = dest.name, 
             destinationId = dest.id,
+            isResolvingDestination = false,
             coverImageUrl = dest.coverImage ?: dest.imageUrls.firstOrNull() ?: "",
             filteredDestinations = emptyList(),
             error = null
@@ -147,7 +173,9 @@ class PlanTripViewModel @Inject constructor(
 
     fun getDestinationById(id: String) {
         viewModelScope.launch {
-            val result = destinationRepository.getDestinationById(id).first()
+            val result = destinationRepository.getDestinationById(id).first {
+                it is NetworkResult.Success || it is NetworkResult.Error
+            }
             if (result is NetworkResult.Success) {
                 selectDestination(result.data)
             }
@@ -155,6 +183,10 @@ class PlanTripViewModel @Inject constructor(
     }
 
     fun createTrip() {
+        if (selectionJob?.isActive == true) {
+            _uiState.update { it.copy(error = "Đang xác định địa điểm, vui lòng chờ.") }
+            return
+        }
         viewModelScope.launch {
             val user = authRepository.getCurrentUser() ?: return@launch
             val state = _uiState.value

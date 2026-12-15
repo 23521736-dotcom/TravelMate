@@ -7,6 +7,8 @@ import com.example.travelmate.data.local.DestinationEntity
 import com.example.travelmate.data.local.WeatherDao
 import com.example.travelmate.data.local.WeatherForecastEntity
 import com.example.travelmate.data.model.toDomainModel
+import com.example.travelmate.data.model.toEntity
+import kotlinx.coroutines.flow.flowOf
 import com.example.travelmate.data.remote.WeatherApiService
 import com.example.travelmate.data.remote.WikipediaApiService
 import com.example.travelmate.domain.model.Destination
@@ -28,6 +30,7 @@ import javax.inject.Inject
 
 class DestinationRepositoryImpl @Inject constructor(
     private val geoapifyRepository: GeoapifyRepository,
+    private val goong: com.example.travelmate.domain.repository.MapPlaceRepository,
     private val destinationDao: DestinationDao,
     private val weatherDao: WeatherDao,
     private val weatherApiService: WeatherApiService,
@@ -59,6 +62,41 @@ class DestinationRepositoryImpl @Inject constructor(
     }.flowOn(Dispatchers.IO)
 
     override fun getDestinationById(id: String): Flow<NetworkResult<Destination>> {
+        return loadDestination(id, coordinateOnly = false)
+    }
+
+    override fun resolveDestination(id: String): Flow<NetworkResult<Destination>> {
+        return loadDestination(id, coordinateOnly = true)
+    }
+
+    private fun loadDestination(id: String, coordinateOnly: Boolean): Flow<NetworkResult<Destination>> {
+        if (id.startsWith("goong_")) return flow {
+            emit(NetworkResult.Loading)
+            try {
+                val previous = destinationDao.getDestinationByIdSync(id)
+                val age = previous?.let { System.currentTimeMillis() - it.cacheTimestamp }
+                if (previous != null && age != null && age in 0L..1_800_000L &&
+                    previous.latitude.isFinite() && previous.longitude.isFinite() &&
+                    previous.latitude in -90.0..90.0 && previous.longitude in -180.0..180.0 &&
+                    (previous.latitude != 0.0 || previous.longitude != 0.0)) {
+                    emit(NetworkResult.Success(previous.toDomainModel()))
+                    return@flow
+                }
+                val destination = if (coordinateOnly) goong.locate(id) else goong.detail(id)
+                destinationDao.insertDestination(destination.toEntity().copy(
+                    wikiDescription = previous?.wikiDescription,
+                    wikiArticleUrl = previous?.wikiArticleUrl,
+                    wikiLastUpdated = previous?.wikiLastUpdated ?: 0L,
+                    isSavedOffline = previous?.isSavedOffline ?: false
+                ))
+                emit(NetworkResult.Success(destination))
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                val cached = destinationDao.getDestinationByIdSync(id)
+                if (cached != null) emit(NetworkResult.Success(cached.toDomainModel()))
+                else emit(NetworkResult.Error(e.message ?: "Không tải được địa điểm Goong.", e))
+            }
+        }.flowOn(Dispatchers.IO)
         return geoapifyRepository.getPlaceDetailsOnline(id)
     }
 

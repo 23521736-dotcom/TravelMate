@@ -252,6 +252,9 @@ fun ExploreScreen(
                     }
                 }
 
+                uiState.onlineSearchError?.let { message ->
+                    item { Text(message, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 20.dp)) }
+                }
                 if (searchResults.isEmpty() && !uiState.isGeoapifyLoading) {
                     item {
                         Box(
@@ -352,7 +355,7 @@ fun PopularDestinationCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Star, contentDescription = null, tint = Color(0xFFFBC02D), modifier = Modifier.size(14.dp))
                     Text(
-                        text = " ${destination.rating} (${destination.reviewCount})",
+                        text = if (destination.reviewCount > 0) " ${destination.rating} (${destination.reviewCount})" else " Chưa có đánh giá",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurface

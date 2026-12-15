@@ -8,6 +8,7 @@ import com.example.travelmate.util.NetworkResult
 import kotlinx.coroutines.flow.Flow
 
 interface TripRepository {
+    fun applyOptimizedDay(tripId: String, dayIndex: Int, expected: com.example.travelmate.domain.model.ItineraryDay, activities: List<TripActivity>): Flow<NetworkResult<Unit>>
     fun createTrip(trip: Trip): Flow<NetworkResult<String>>
     fun getUserTrips(userId: String): Flow<NetworkResult<List<Trip>>>
     fun getTripById(tripId: String): Flow<NetworkResult<Trip>>

@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Job
 import javax.inject.Inject
 
 data class TripUiState(
@@ -33,15 +34,25 @@ class TripViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(TripUiState())
     val uiState: StateFlow<TripUiState> = _uiState.asStateFlow()
+    private var tripsJob: Job? = null
+    private var rolesJob: Job? = null
+    private var rolesForTripIds: List<String> = emptyList()
 
     init {
-        refreshTrips()
+        startObservingTrips()
     }
 
+    /** Maintains a single live Room/Firestore subscription. Updates arrive through its listeners. */
     fun refreshTrips() {
-        if (_uiState.value.isLoading) return
-        
-        viewModelScope.launch {
+        if (tripsJob?.isActive == true) {
+            return
+        }
+        startObservingTrips()
+    }
+
+    private fun startObservingTrips() {
+        if (tripsJob?.isActive == true) return
+        tripsJob = viewModelScope.launch {
             val user = authRepository.getCurrentUser() ?: return@launch
             tripRepository.getUserTrips(user.uid).collect { result ->
                 when (result) {
@@ -52,23 +63,30 @@ class TripViewModel @Inject constructor(
                     }
                     is NetworkResult.Success -> {
                         val trips = result.data
-                        // For each trip, fetch the role of the current user
-                        val tripsWithRoles = trips.map { trip ->
-                            async {
-                                val membersResult = tripRepository.getTripMembers(trip.id).first()
-                                val role = if (membersResult is NetworkResult.Success) {
-                                    membersResult.data.find { it.userId == user.uid }
-                                } else null
-                                trip to role
+                        _uiState.update { it.copy(isLoading = false, trips = trips, error = null) }
+                        val tripIds = trips.map { it.id }
+                        if (tripIds != rolesForTripIds) {
+                            rolesForTripIds = tripIds
+                            rolesJob?.cancel()
+                            rolesJob = viewModelScope.launch {
+                                val roles = trips.map { trip ->
+                                    async {
+                                        val memberResult = tripRepository.getTripMembers(trip.id).first {
+                                            it is NetworkResult.Success || it is NetworkResult.Error
+                                        }
+                                        trip.id to (memberResult as? NetworkResult.Success)
+                                            ?.data?.find { member -> member.userId == user.uid }
+                                    }
+                                }.awaitAll().toMap()
+
+                                _uiState.update { state ->
+                                    val tripsById = state.trips.associateBy { it.id }
+                                    state.copy(tripsWithRoles = roles.mapNotNull { (id, role) ->
+                                        tripsById[id]?.let { it to role }
+                                    })
+                                }
                             }
-                        }.awaitAll()
-                        
-                        _uiState.update { it.copy(
-                            isLoading = false, 
-                            trips = trips, 
-                            tripsWithRoles = tripsWithRoles,
-                            error = null
-                        ) }
+                        }
                     }
                     is NetworkResult.Error -> {
                         _uiState.update { it.copy(isLoading = false, error = result.message) }
