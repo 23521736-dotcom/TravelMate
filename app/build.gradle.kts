@@ -43,6 +43,7 @@ android {
         buildConfigField("String", "SENDER_PASSWORD", "\"${localProperties.getProperty("SENDER_PASSWORD") ?: ""}\"")
         buildConfigField("String", "GROQ_API_KEY", "\"${localProperties.getProperty("GROQ_API_KEY") ?: ""}\"")
         buildConfigField("String", "SUPABASE_KEY", "\"${localProperties.getProperty("SUPABASE_KEY") ?: ""}\"")
+        buildConfigField("String", "SUPABASE_URL", "\"${localProperties.getProperty("SUPABASE_URL")?.trim()?.trimEnd('/') ?: "https://rbugosbyvqdhlmxmucuz.supabase.co"}\"")
         buildConfigField("String", "GEOAPIFY_API_KEY", "\"${localProperties.getProperty("GEOAPIFY_API_KEY") ?: "fc415480b8b0473790661a20b28ac855"}\"")
         buildConfigField("String", "UNSPLASH_ACCESS_KEY", "\"WvG-Zx-HmPjQyVyGVYJbxyxqe9YZGnKfL5_Q1UqEwKM\"")
         buildConfigField("String", "PIXABAY_API_KEY", "\"58151944-4ee70ecb45c3dc292f74bd6e7\"")

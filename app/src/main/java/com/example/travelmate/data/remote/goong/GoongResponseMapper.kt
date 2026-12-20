@@ -25,6 +25,14 @@ internal fun JsonObject.asPrediction(): Destination? {
     return Destination(id = "goong_$rawId", name = title, location = text("description"), country = "VN")
 }
 
+internal fun JsonObject.asAreaSuggestion(requiredProvince: String): PlaceSuggestion? {
+    val province = obj("compound")?.text("province").orEmpty()
+    val id = text("place_id")
+    if (!sameProvince(province, requiredProvince) || id.isBlank()) return null
+    return PlaceSuggestion("goong_$id", obj("structured_formatting")?.text("main_text").orEmpty().ifBlank { text("description") },
+        text("description"), province, number("distance_meters")?.takeIf { it.isFinite() && it >= 0 })
+}
+
 internal fun JsonObject.asGoongDestination(fallbackId: String? = null): Destination {
     val rawId = text("place_id").ifBlank { fallbackId.orEmpty() }
     require(rawId.isNotBlank()) { "Goong trả về địa điểm thiếu ID." }
@@ -34,7 +42,8 @@ internal fun JsonObject.asGoongDestination(fallbackId: String? = null): Destinat
     GeoPoint(lat, lng)
     val address = text("formatted_address")
     return Destination(id = "goong_$rawId", name = text("name").ifBlank { address.substringBefore(',') },
-        location = address, country = "VN", latitude = lat, longitude = lng)
+        location = address, country = "VN", latitude = lat, longitude = lng,
+        province = obj("compound")?.text("province").orEmpty())
 }
 
 internal fun JsonObject.asDirection(): MapRoute {

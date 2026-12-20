@@ -35,9 +35,11 @@ class StayRepositoryImpl @Inject constructor() : StayRepository {
         }
         require(stay.checkInAt > 0 && stay.checkOutAt > stay.checkInAt) { "Ngày lưu trú không hợp lệ." }
         require(stay.guests in 1..32 && stay.rooms in 1..8) { "Số khách hoặc số phòng không hợp lệ." }
+        require(stay.childrenAges.all { it in 0..17 } && stay.childrenAges.size < stay.guests) { "Cần người lớn đi cùng và tuổi trẻ em hợp lệ." }
 
         val uid = requireUserId()
         val role = requireJoinedMember(stay.tripId, uid)
+        require(role == "OWNER" || role == "EDITOR") { "Bạn chỉ có quyền xem chỗ ở của chuyến đi này." }
         val collection = stayCollection(stay.tripId)
         val reference = stay.id.takeIf(String::isNotBlank)?.let(collection::document) ?: collection.document()
         val existing = if (stay.id.isNotBlank()) reference.get(Source.SERVER).await() else null
@@ -72,6 +74,7 @@ class StayRepositoryImpl @Inject constructor() : StayRepository {
     override fun deleteStay(tripId: String, stayId: String): Flow<NetworkResult<Unit>> = request {
         val uid = requireUserId()
         val role = requireJoinedMember(tripId, uid)
+        require(role == "OWNER" || role == "EDITOR") { "Bạn chỉ có quyền xem chỗ ở của chuyến đi này." }
         val reference = stayCollection(tripId).document(stayId)
         val snapshot = reference.get(Source.SERVER).await()
         require(snapshot.exists()) { "Không tìm thấy chỗ ở." }
@@ -120,6 +123,7 @@ class StayRepositoryImpl @Inject constructor() : StayRepository {
         "checkOutAt" to checkOutAt,
         "guests" to guests,
         "rooms" to rooms,
+        "childrenAges" to childrenAges,
         "pricePerNight" to pricePerNight,
         "totalPrice" to totalPrice,
         "currency" to currency,
@@ -151,6 +155,7 @@ class StayRepositoryImpl @Inject constructor() : StayRepository {
             checkOutAt = number("checkOutAt").toLong(),
             guests = number("guests", 2.0).toInt(),
             rooms = number("rooms", 1.0).toInt(),
+            childrenAges = (this["childrenAges"] as? List<*>)?.mapNotNull { (it as? Number)?.toInt() }.orEmpty(),
             pricePerNight = number("pricePerNight"),
             totalPrice = number("totalPrice"),
             currency = this["currency"] as? String ?: "VND",

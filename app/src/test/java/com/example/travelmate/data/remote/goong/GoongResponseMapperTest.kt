@@ -8,6 +8,18 @@ import org.junit.Test
 class GoongResponseMapperTest {
     private fun body(json: String) = Json.parseToJsonElement(json).jsonObject
 
+    @Test fun scopedSuggestionKeepsDistanceWithoutInventingCoordinates() {
+        val item = body("""{"place_id":"abc","description":"Chùa Một Cột, Hà Nội","compound":{"province":"Hà Nội"},"distance_meters":195}""")
+        val result = item.asAreaSuggestion("Thành phố Hà Nội")!!
+        assertEquals(195.0, result.distanceMeters!!, 0.0)
+        assertNull(item.asAreaSuggestion("Hải Phòng"))
+    }
+    @Test fun missingProvinceAndNegativeDistanceAreNotPresentedAsValidResults() {
+        assertNull(body("""{"place_id":"abc"}""").asAreaSuggestion("Hà Nội"))
+        val item = body("""{"place_id":"abc","compound":{"province":"Hà Nội"},"distance_meters":-1}""")
+        assertNull(item.asAreaSuggestion("Hà Nội")!!.distanceMeters)
+    }
+
     @Test fun predictionHasNamespacedIdWithoutInventingRatingOrCoordinates() {
         val prediction = body("""{"place_id":"abc","description":"Hồ Hoàn Kiếm, Hà Nội","structured_formatting":{"main_text":"Hồ Hoàn Kiếm"}}""").asPrediction()!!
         assertEquals("goong_abc", prediction.id)

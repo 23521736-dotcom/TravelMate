@@ -34,5 +34,6 @@ class TravelMateApp : Application(), Configuration.Provider {
             // Log error or handle gracefully if Firebase App Check fails to initialize
             e.printStackTrace()
         }
+        com.example.travelmate.worker.TripReminderWorker.schedule(this)
     }
 }

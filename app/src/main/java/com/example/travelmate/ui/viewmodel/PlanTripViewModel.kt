@@ -85,6 +85,7 @@ class PlanTripViewModel @Inject constructor(
     
     fun onDestinationQueryChange(query: String) {
         if (_uiState.value.destination == query) return
+        selectedPlace = null
         val normalizedQuery = query.normalizeVietnamese()
         _uiState.update { state ->
             val localFiltered = if (query.isEmpty()) emptyList() 
@@ -115,6 +116,7 @@ class PlanTripViewModel @Inject constructor(
         }
     }
 
+    private var selectedPlace: Destination? = null
     private var selectionJob: Job? = null
     fun selectDestination(dest: Destination) {
         geoapifyJob?.cancel()
@@ -134,6 +136,7 @@ class PlanTripViewModel @Inject constructor(
     }
 
     private fun applySelectedDestination(dest: Destination) {
+        selectedPlace = dest
         _uiState.update { it.copy(
             destination = dest.name, 
             destinationId = dest.id,
@@ -232,6 +235,9 @@ class PlanTripViewModel @Inject constructor(
                 name = state.tripName,
                 destination = state.destination,
                 destinationId = state.destinationId,
+                destinationProvince = selectedPlace?.province.orEmpty(),
+                destinationLatitude = selectedPlace?.latitude,
+                destinationLongitude = selectedPlace?.longitude,
                 description = state.description,
                 startDate = startDateLong,
                 endDate = endDateLong,

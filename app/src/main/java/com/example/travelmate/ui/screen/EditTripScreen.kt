@@ -344,6 +344,10 @@ private fun performUpdate(
     val updatedTrip = trip.copy(
         name = name,
         destination = dest,
+        destinationId = if (dest == trip.destination) trip.destinationId else "",
+        destinationProvince = if (dest == trip.destination) trip.destinationProvince else "",
+        destinationLatitude = if (dest == trip.destination) trip.destinationLatitude else null,
+        destinationLongitude = if (dest == trip.destination) trip.destinationLongitude else null,
         budgetAmount = budget.toDoubleOrNull() ?: 0.0,
         status = status,
         description = desc,

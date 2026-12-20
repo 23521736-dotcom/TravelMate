@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
@@ -47,12 +48,31 @@ class TripDetailViewModel @Inject constructor(
     private var membersJob: Job? = null
     private var expensesJob: Job? = null
     private var logsJob: Job? = null
+    private var observedTripId: String? = null
 
-    fun getTrip(id: String) {
-        if (tripJob?.isActive == true) return
-        
+    fun getTrip(id: String, forceRefresh: Boolean = false) {
+        if (id == observedTripId && tripJob?.isActive == true && !forceRefresh) return
+        tripJob?.cancel()
+        membersJob?.cancel()
+        expensesJob?.cancel()
+        logsJob?.cancel()
+        membersJob = null
+        expensesJob = null
+        logsJob = null
+        val sameTrip = observedTripId == id
+        observedTripId = id
+        _uiState.update {
+            if (sameTrip) it.copy(isLoading = it.trip == null, error = null, currentUserMember = null)
+            else TripDetailUiState(isLoading = true)
+        }
+        if (id.isBlank() || '/' in id) {
+            _uiState.update { it.copy(isLoading = false, error = "Mã chuyến đi không hợp lệ.") }
+            return
+        }
         tripJob = viewModelScope.launch {
-            tripRepository.getTripById(id).collect { result ->
+            tripRepository.getTripById(id).catch {
+                _uiState.update { it.copy(isLoading = false, error = "Chưa tải được chuyến đi. Vui lòng thử lại.") }
+            }.collect { result ->
                 when (result) {
                     is NetworkResult.Loading -> {
                         if (_uiState.value.trip == null) {
@@ -76,10 +96,18 @@ class TripDetailViewModel @Inject constructor(
     private fun fetchMembers(tripId: String) {
         membersJob = viewModelScope.launch {
             val currentUser = authRepository.getCurrentUser()
-            tripRepository.getTripMembers(tripId).collect { result ->
-                if (result is NetworkResult.Success) {
-                    val currentMember = result.data.find { it.userId == currentUser?.uid }
-                    _uiState.update { it.copy(members = result.data, currentUserMember = currentMember) }
+            tripRepository.getTripMembers(tripId).catch {
+                _uiState.update { it.copy(currentUserMember = null, error = "Chưa kiểm tra được quyền trong chuyến đi.") }
+            }.collect { result ->
+                when (result) {
+                    is NetworkResult.Success -> {
+                        val currentMember = result.data.find {
+                            it.userId == currentUser?.uid && it.status == TripMember.STATUS_JOINED
+                        }
+                        _uiState.update { it.copy(members = result.data, currentUserMember = currentMember) }
+                    }
+                    is NetworkResult.Error -> _uiState.update { it.copy(currentUserMember = null, error = result.message) }
+                    is NetworkResult.Loading -> Unit
                 }
             }
         }
@@ -87,11 +115,15 @@ class TripDetailViewModel @Inject constructor(
 
     private fun fetchExpenses(tripId: String) {
         expensesJob = viewModelScope.launch {
-            tripRepository.getTripExpenses(tripId).collect { result ->
+            tripRepository.getTripExpenses(tripId).catch {
+                _uiState.update { it.copy(error = "Chưa tải được chi tiêu của chuyến đi.") }
+            }.collect { result ->
                 if (result is NetworkResult.Success) {
                     val totalInVnd = result.data.sumOf { convertToVnd(it.amount, it.currency) }
                     _uiState.update { it.copy(expenses = result.data, totalSpent = totalInVnd) }
                     checkBudgetThreshold(totalInVnd)
+                } else if (result is NetworkResult.Error) {
+                    _uiState.update { it.copy(error = result.message) }
                 }
             }
         }
@@ -99,7 +131,9 @@ class TripDetailViewModel @Inject constructor(
 
     private fun fetchLogs(tripId: String) {
         logsJob = viewModelScope.launch {
-            tripRepository.getTripLogs(tripId).collect { result ->
+            tripRepository.getTripLogs(tripId).catch {
+                _uiState.update { it.copy(error = "Chưa tải được lịch sử chuyến đi.") }
+            }.collect { result ->
                 if (result is NetworkResult.Success) {
                     _uiState.update { it.copy(logs = result.data) }
                 }
@@ -165,6 +199,7 @@ class TripDetailViewModel @Inject constructor(
             val flow = if (activity.id.isEmpty()) tripRepository.addActivity(tripId, dayIndex, finalActivity)
                        else tripRepository.updateActivity(tripId, dayIndex, finalActivity)
             flow.collect { result ->
+                if (result is NetworkResult.Error) _uiState.update { it.copy(isLoading = false, error = result.message) }
                 if (result is NetworkResult.Success) {
                     logAction(if (activity.id.isEmpty()) TripLog.ACTION_ADD_ACTIVITY else TripLog.ACTION_EDIT_ACTIVITY, activity.title)
                     _uiState.update { it.copy(isLoading = false) }

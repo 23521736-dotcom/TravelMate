@@ -18,6 +18,7 @@ data class Stay(
     val checkOutAt: Long = 0L,
     val guests: Int = 2,
     val rooms: Int = 1,
+    val childrenAges: List<Int> = emptyList(),
     val pricePerNight: Double = 0.0,
     val totalPrice: Double = 0.0,
     val currency: String = "VND",

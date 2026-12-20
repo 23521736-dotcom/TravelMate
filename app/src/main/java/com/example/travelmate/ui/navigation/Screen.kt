@@ -12,8 +12,9 @@ sealed class Screen(val route: String) {
     object EditProfile : Screen("edit_profile")
     object CompleteProfile : Screen("complete_profile")
     object PlanTrip : Screen("plan_trip")
-    object TripDetail : Screen("trip_detail/{tripId}") {
-        fun createRoute(tripId: String) = "trip_detail/$tripId"
+    object TripDetail : Screen("trip_detail/{tripId}?tab={tab}&day={day}&map={map}") {
+        fun createRoute(tripId: String, tab: Int = 0, day: Int = 0, map: Boolean = false) =
+            "trip_detail/${android.net.Uri.encode(tripId)}?tab=${tab.coerceIn(0, 4)}&day=${day.coerceAtLeast(0)}&map=$map"
     }
     object StaySearch : Screen("stay_search/{tripId}") {
         fun createRoute(tripId: String) = "stay_search/$tripId"

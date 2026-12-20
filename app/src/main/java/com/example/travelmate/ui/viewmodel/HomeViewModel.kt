@@ -1,250 +1,177 @@
 package com.example.travelmate.ui.viewmodel
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.travelmate.domain.model.Destination
-import com.example.travelmate.domain.model.Notification
-import com.example.travelmate.domain.model.Trip
-import com.example.travelmate.domain.model.User
-import com.example.travelmate.domain.repository.AuthRepository
-import com.example.travelmate.domain.repository.DestinationRepository
-import com.example.travelmate.domain.repository.NotificationRepository
-import com.example.travelmate.domain.repository.ReviewRepository
-import com.example.travelmate.domain.repository.TripRepository
+import com.example.travelmate.domain.model.*
+import com.example.travelmate.domain.repository.*
 import com.example.travelmate.util.NetworkResult
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.Job
 import javax.inject.Inject
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
 
 data class HomeUiState(
     val user: User? = null,
-    val ongoingTrip: Trip? = null,
-    val totalTrips: Int = 0,
-    val totalSpent: Double = 0.0,
-    val upcomingTrips: Int = 0,
-    val totalReviews: Int = 0,
-    val recommendedDestinations: List<Destination> = emptyList(),
+    val trips: List<Trip> = emptyList(),
+    val selectedTrip: Trip? = null,
+    val destinations: List<Destination> = emptyList(),
     val savedOfflineDestinations: List<Destination> = emptyList(),
-    val isLoading: Boolean = false,
-    val error: String? = null
-)
+    val expenses: List<Expense> = emptyList(),
+    val stays: List<Stay> = emptyList(),
+    val unread: Int = 0,
+    val canEdit: Boolean = false,
+    val tripsLoaded: Boolean = false,
+    val staysLoaded: Boolean = false,
+    val expensesLoaded: Boolean = false,
+    val destinationsLoading: Boolean = true,
+    val tripError: String? = null,
+    val staysError: String? = null,
+    val expensesError: String? = null,
+    val destinationError: String? = null,
+    val notificationError: String? = null,
+    val now: Long = System.currentTimeMillis()
+) {
+    /** Clear dependent data in the same update that changes the selected trip. */
+    fun select(trip: Trip?): HomeUiState = if (selectedTrip?.id == trip?.id) copy(selectedTrip = trip) else copy(
+        selectedTrip = trip, expenses = emptyList(), stays = emptyList(), canEdit = false,
+        staysLoaded = false, expensesLoaded = false, staysError = null, expensesError = null
+    )
+}
 
+/** Observes only while Home is visible. No Goong, hotel shopping or notification writes. */
 @HiltViewModel
 class HomeViewModel @Inject constructor(
-    private val authRepository: AuthRepository,
-    private val destinationRepository: DestinationRepository,
-    private val tripRepository: TripRepository,
-    private val notificationRepository: NotificationRepository,
-    private val reviewRepository: ReviewRepository
+    private val auth: AuthRepository,
+    private val destinations: DestinationRepository,
+    private val trips: TripRepository,
+    private val notifications: NotificationRepository,
+    private val stays: StayRepository,
+    private val saved: SavedStateHandle
 ) : ViewModel() {
+    private val state = MutableStateFlow(HomeUiState())
+    val uiState = state.asStateFlow()
+    private var job: Job? = null
+    private var uid: String? = null
 
-    private val _uiState = MutableStateFlow(HomeUiState())
-    val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
-
-    private var userObservationJob: Job? = null
-    private var destinationsJob: Job? = null
-    private var savedDestinationsJob: Job? = null
-    private var tripsJob: Job? = null
-    private var expensesJob: Job? = null
-    private var notificationsJob: Job? = null
-    private var reviewsJob: Job? = null
-
-    init {
-        refreshData()
-    }
-
-    fun refreshData() {
-        observeUserAndRefresh()
-        fetchRecommendedDestinations()
-        fetchSavedOfflineDestinations()
-    }
-
-    private fun observeUserAndRefresh() {
-        userObservationJob?.cancel()
-        userObservationJob = viewModelScope.launch {
-            authRepository.observeUser().collect { user ->
-                _uiState.update { it.copy(user = user) }
-                if (user != null) {
-                    android.util.Log.d("HomeVM", "User detected: ${user.uid}, fetching user-specific data...")
-                    fetchUserTrips(user.uid)
-                    fetchUserReviews(user.uid)
-                } else {
-                    // Reset user-specific data if logged out
-                    _uiState.update { it.copy(
-                        ongoingTrip = null,
-                        totalTrips = 0,
-                        totalSpent = 0.0,
-                        upcomingTrips = 0,
-                        totalReviews = 0
-                    ) }
-                    tripsJob?.cancel()
-                    expensesJob?.cancel()
-                    reviewsJob?.cancel()
-                    notificationsJob?.cancel()
-                }
-            }
-        }
-    }
-
-    private fun fetchRecommendedDestinations() {
-        destinationsJob?.cancel()
-        destinationsJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
-            destinationRepository.getRecommendedDestinations(6).collect { result ->
-                when (result) {
-                    is NetworkResult.Loading -> {
-                        if (_uiState.value.recommendedDestinations.isEmpty()) {
-                            _uiState.update { it.copy(isLoading = true) }
-                        }
-                    }
-                    is NetworkResult.Success -> {
-                        _uiState.update { it.copy(
-                            isLoading = false,
-                            recommendedDestinations = result.data
-                        )}
-                    }
-                    is NetworkResult.Error -> {
-                        _uiState.update { it.copy(isLoading = false, error = result.message) }
+    fun start() {
+        if (job?.isActive == true) return
+        state.update { it.copy(canEdit = false) }
+        job = viewModelScope.launch {
+            supervisorScope {
+                launch {
+                    while (isActive) {
+                        state.update { it.select(selectHomeTrip(it.trips, saved["trip"])).copy(now = System.currentTimeMillis()) }
+                        delay(60_000)
                     }
                 }
-            }
-        }
-    }
-
-    private fun fetchSavedOfflineDestinations() {
-        savedDestinationsJob?.cancel()
-        savedDestinationsJob = viewModelScope.launch {
-            destinationRepository.getSavedOfflineDestinations().collect { result ->
-                if (result is NetworkResult.Success) {
-                    _uiState.update { it.copy(savedOfflineDestinations = result.data) }
-                }
-            }
-        }
-    }
-
-    private fun fetchUserTrips(userId: String) {
-        tripsJob?.cancel()
-        tripsJob = viewModelScope.launch {
-            tripRepository.getUserTrips(userId).collect { result ->
-                if (result is NetworkResult.Success) {
-                    val trips = result.data
-                    val ongoing = trips.find { it.status == Trip.STATUS_ONGOING }
-                        ?: trips.filter { it.status == Trip.STATUS_UPCOMING }
-                            .minByOrNull { it.startDate }
-                    
-                    val upcomingCount = trips.count { it.getCalculatedStatus() == Trip.STATUS_UPCOMING }
-                    
-                    _uiState.update { it.copy(
-                        ongoingTrip = ongoing,
-                        totalTrips = trips.size,
-                        upcomingTrips = upcomingCount
-                    ) }
-                    
-                    checkUpcomingTrips(userId, trips)
-                }
-            }
-        }
-
-        expensesJob?.cancel()
-        expensesJob = viewModelScope.launch {
-            tripRepository.getAllExpenses(userId).collect { expResult ->
-                if (expResult is NetworkResult.Success) {
-                    try {
-                        val totalSpent = expResult.data.sumOf { exp ->
-                            val rate = when (exp.currency.uppercase(java.util.Locale.ROOT)) {
-                                "USD" -> 25400.0
-                                "EUR" -> 27500.0
-                                "SGD" -> 18800.0
-                                "THB" -> 700.0
-                                else -> 1.0
-                            }
-                            exp.amount * rate
-                        }
-                        _uiState.update { it.copy(totalSpent = totalSpent) }
-                    } catch (e: Exception) {
-                        android.util.Log.e("HomeVM", "Error calculating total spent", e)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun fetchUserReviews(userId: String) {
-        reviewsJob?.cancel()
-        reviewsJob = viewModelScope.launch {
-            android.util.Log.d("HomeVM", "Starting fetchUserReviews for $userId")
-            reviewRepository.getUserReviews(userId).collect { result ->
-                if (result is NetworkResult.Success) {
-                    android.util.Log.d("HomeVM", "Fetched ${result.data.size} reviews for profile display")
-                    _uiState.update { it.copy(totalReviews = result.data.size) }
-                } else if (result is NetworkResult.Error) {
-                    android.util.Log.e("HomeVM", "Error fetching reviews: ${result.message}")
-                }
-            }
-        }
-    }
-
-    private fun checkUpcomingTrips(userId: String, trips: List<Trip>) {
-        // We want to handle new trips even if a job was already active, 
-        // but we only need one listener for notifications.
-        if (notificationsJob?.isActive == true) return
-        
-        notificationsJob = viewModelScope.launch {
-            // Use a separate flow to monitor the trips list to ensure we always use latest
-            // However, for simplicity and since checkUpcomingTrips is called on trip updates,
-            // we will just collect notifications and check against the current trips in StateFlow.
-            
-            notificationRepository.getUserNotifications(userId).collect { notifResult ->
-                if (notifResult is NetworkResult.Success) {
-                    val existingNotifs = notifResult.data
-                    val now = System.currentTimeMillis()
-                    
-                    trips.forEach { trip ->
-                        if (trip.getCalculatedStatus() == Trip.STATUS_UPCOMING) {
-                            val diff = trip.startDate - now
-                            val days = diff / (1000 * 60 * 60 * 24)
-                            
-                            if (days in 0..3) {
-                                val alreadyNotified = existingNotifs.any { 
-                                    it.type == "trip_start" && 
-                                    it.tripId == trip.id && 
-                                    (now - it.timestamp) < (24 * 60 * 60 * 1000) 
-                                }
-                                
-                                if (!alreadyNotified) {
-                                    val notification = Notification(
-                                        userId = userId,
-                                        title = "Chuyến đi sắp tới!",
-                                        message = "Chuyến đi ${trip.name} của bạn sẽ bắt đầu trong $days ngày tới.",
-                                        type = "trip_start",
-                                        tripId = trip.id
-                                    )
-                                    // Use launch to not block notification collection
-                                    launch {
-                                        notificationRepository.addNotification(notification).collect { }
-                                    }
-                                }
-                            }
+                launch {
+                    destinations.getRecommendedDestinations(24).safely().collect { result ->
+                        when (result) {
+                            is NetworkResult.Success -> state.update { it.copy(destinations = result.data, destinationsLoading = false, destinationError = null) }
+                            is NetworkResult.Error -> state.update { it.copy(destinationsLoading = false, destinationError = result.message) }
+                            else -> Unit
                         }
                     }
                 }
+                launch {
+                    destinations.getSavedOfflineDestinations().safely().collect { result ->
+                        if (result is NetworkResult.Success) state.update { it.copy(savedOfflineDestinations = result.data) }
+                    }
+                }
+                launch {
+                    auth.observeUser().onEach(::updateUser).map { it?.uid }.distinctUntilChanged()
+                        .catch { state.update { it.copy(tripsLoaded = true, tripError = "Chưa tải được tài khoản.") } }
+                        .collectLatest { account ->
+                            if (account == null) state.update { it.copy(tripsLoaded = true) }
+                            else observeAccount(account)
+                        }
+                }
             }
         }
     }
 
-    override fun onCleared() {
-        super.onCleared()
-        userObservationJob?.cancel()
-        destinationsJob?.cancel()
-        savedDestinationsJob?.cancel()
-        tripsJob?.cancel()
-        expensesJob?.cancel()
-        notificationsJob?.cancel()
-        reviewsJob?.cancel()
+    private fun updateUser(user: User?) {
+        if (uid == user?.uid) state.update { it.copy(user = user) }
+        else {
+            uid = user?.uid
+            if (saved.get<String>("account") != user?.uid) saved["trip"] = null
+            saved["account"] = user?.uid
+            state.update {
+                HomeUiState(user = user, destinations = it.destinations, savedOfflineDestinations = it.savedOfflineDestinations,
+                    destinationsLoading = it.destinationsLoading, destinationError = it.destinationError)
+            }
+        }
     }
+
+    private suspend fun observeAccount(account: String) = coroutineScope {
+        launch {
+            trips.getUserTrips(account).safely().collect { result ->
+                if (uid == account) when (result) {
+                    is NetworkResult.Success -> state.update {
+                        it.select(selectHomeTrip(result.data, saved["trip"])).copy(trips = result.data, tripsLoaded = true, tripError = null)
+                    }
+                    is NetworkResult.Error -> state.update { it.copy(tripsLoaded = true, tripError = result.message) }
+                    else -> Unit
+                }
+            }
+        }
+        launch {
+            notifications.getUnreadNotifications(account).safely().collect { result ->
+                if (uid == account) when (result) {
+                    is NetworkResult.Success -> state.update { it.copy(unread = result.data.size, notificationError = null) }
+                    is NetworkResult.Error -> state.update { it.copy(notificationError = result.message) }
+                    else -> Unit
+                }
+            }
+        }
+        launch {
+            state.map { it.selectedTrip?.id }.distinctUntilChanged().collectLatest { id ->
+                if (id != null) observeTrip(account, id)
+            }
+        }
+    }
+
+    private suspend fun observeTrip(account: String, id: String) = coroutineScope {
+        launch {
+            trips.getTripExpenses(id).safely().collect { result ->
+                if (isSelected(account, id)) when (result) {
+                    is NetworkResult.Success -> state.update { it.copy(expenses = result.data, expensesLoaded = true, expensesError = null) }
+                    is NetworkResult.Error -> state.update { it.copy(expensesLoaded = true, expensesError = result.message) }
+                    else -> Unit
+                }
+            }
+        }
+        launch {
+            stays.observeStays(id).safely().collect { result ->
+                if (isSelected(account, id)) when (result) {
+                    is NetworkResult.Success -> state.update { it.copy(stays = result.data, staysLoaded = true, staysError = null) }
+                    is NetworkResult.Error -> state.update { it.copy(staysLoaded = true, staysError = result.message) }
+                    else -> Unit
+                }
+            }
+        }
+        launch {
+            trips.getTripMembers(id).safely().collect { result ->
+                if (isSelected(account, id)) state.update { current ->
+                    current.copy(canEdit = result is NetworkResult.Success && result.data.any { member ->
+                        member.userId == account && member.status == TripMember.STATUS_JOINED &&
+                            member.role in listOf(TripMember.ROLE_OWNER, TripMember.ROLE_EDITOR)
+                    })
+                }
+            }
+        }
+    }
+
+    private fun isSelected(account: String, id: String) = uid == account && state.value.selectedTrip?.id == id
+    fun chooseTrip(id: String) {
+        saved["trip"] = id
+        state.update { it.select(selectHomeTrip(it.trips, id)) }
+    }
+    fun stop() { job?.cancel(); job = null }
+    fun refreshData() { stop(); start() }
+}
+
+private fun <T> Flow<NetworkResult<T>>.safely(): Flow<NetworkResult<T>> = catch { error ->
+    emit(NetworkResult.Error("Chưa tải được dữ liệu.", error))
 }

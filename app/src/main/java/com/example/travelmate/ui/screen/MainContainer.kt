@@ -27,11 +27,11 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 
 sealed class NavItem(val route: String, val label: String, val icon: ImageVector) {
-    object Home : NavItem("home", "Home", Icons.Default.Home)
-    object Explore : NavItem("explore", "Explore", Icons.Default.Search)
-    object Trips : NavItem("trips", "Trips", Icons.Default.LocationOn)
-    object Expense : NavItem("expense", "Expense", Icons.AutoMirrored.Filled.ReceiptLong)
-    object Profile : NavItem("profile", "Profile", Icons.Default.PersonOutline)
+    object Home : NavItem("home", "Trang chủ", Icons.Default.Home)
+    object Explore : NavItem("explore", "Khám phá", Icons.Default.Search)
+    object Trips : NavItem("trips", "Chuyến đi", Icons.Default.LocationOn)
+    object Expense : NavItem("expense", "Chi tiêu", Icons.AutoMirrored.Filled.ReceiptLong)
+    object Profile : NavItem("profile", "Hồ sơ", Icons.Default.PersonOutline)
 }
 
 @Composable
@@ -47,9 +47,12 @@ fun MainContainer(
     onNotificationsClick: () -> Unit,
     onSettingsClick: () -> Unit,
     onJoinTripClick: () -> Unit,
+    onTripSectionClick: (String, Int, Int, Boolean) -> Unit,
+    onTripExpenseClick: (String) -> Unit,
     authViewModel: AuthViewModel = hiltViewModel()
 ) {
     var selectedScreen by rememberSaveable { mutableStateOf<String>(NavItem.Home.route) }
+    val screenStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     var isChatVisible by remember { mutableStateOf(false) }
     
     // FAB position state
@@ -111,34 +114,40 @@ fun MainContainer(
         }
     ) { innerPadding ->
         Surface(modifier = Modifier.padding(innerPadding)) {
-            when (selectedScreen) {
-                NavItem.Home.route -> HomeScreen(
-                    onProfileClick = { selectedScreen = NavItem.Profile.route },
-                    onNotificationsClick = onNotificationsClick,
-                    onSearchClick = { selectedScreen = NavItem.Explore.route },
-                    onDestinationClick = onDestinationClick,
-                    onTripClick = onTripClick,
-                    authViewModel = authViewModel
-                )
-                NavItem.Explore.route -> ExploreScreen(
-                    onDestinationClick = onDestinationClick,
-                    authViewModel = authViewModel
-                )
-                NavItem.Trips.route -> MyTripsScreen(
-                    onAddTripClick = onPlanTripClick, 
-                    onJoinTripClick = onJoinTripClick,
-                    onTripClick = onTripClick
-                )
-                NavItem.Expense.route -> ExpenseScreen(onAddExpenseClick = { onAddExpenseClick() })
-                NavItem.Profile.route -> ProfileScreen(
-                    onEditProfileClick = onEditProfileClick,
-                    onWishlistClick = onWishlistClick,
-                    onMyReviewsClick = onMyReviewsClick,
-                    onSettingsClick = onSettingsClick,
-                    onLogoutClick = onLogoutClick,
-                    viewModel = authViewModel
-                )
-                else -> PlaceholderScreen("Coming Soon")
+            screenStates.SaveableStateProvider(selectedScreen) {
+                when (selectedScreen) {
+                    NavItem.Home.route -> HomeScreen(
+                        actions = HomeActions(
+                            profile = { selectedScreen = NavItem.Profile.route },
+                            notifications = onNotificationsClick,
+                            search = { selectedScreen = NavItem.Explore.route },
+                            destination = onDestinationClick, trip = onTripClick,
+                            createTrip = onPlanTripClick, joinTrip = onJoinTripClick,
+                            allTrips = { selectedScreen = NavItem.Trips.route },
+                            openSection = onTripSectionClick, addExpense = onTripExpenseClick
+                        )
+                    )
+                    NavItem.Explore.route -> ExploreScreen(
+                        onDestinationClick = onDestinationClick,
+                        authViewModel = authViewModel
+                    )
+                    NavItem.Trips.route -> MyTripsScreen(
+                        onAddTripClick = onPlanTripClick,
+                        onJoinTripClick = onJoinTripClick,
+                        onTripClick = onTripClick
+                    )
+                    NavItem.Expense.route -> ExpenseScreen(onAddExpenseClick = { onAddExpenseClick() })
+                    NavItem.Profile.route -> ProfileScreen(
+                        onTripsClick = { selectedScreen = NavItem.Trips.route },
+                        onEditProfileClick = onEditProfileClick,
+                        onWishlistClick = onWishlistClick,
+                        onMyReviewsClick = onMyReviewsClick,
+                        onSettingsClick = onSettingsClick,
+                        onLogoutClick = onLogoutClick,
+                        viewModel = authViewModel
+                    )
+                    else -> PlaceholderScreen("Coming Soon")
+                }
             }
         }
         

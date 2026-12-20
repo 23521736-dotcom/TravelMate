@@ -1,5 +1,7 @@
 # Báo cáo tổng hợp tích hợp Goong vào TravelMate
 
+> Cập nhật tiếp theo: phần tích hợp địa điểm vào hoạt động và bản đồ lịch trình được mô tả tại mục 12. Kết quả kiểm tra các mục cũ là kết quả của lượt triển khai trước, không thay thế nghiệm thu phần mới.
+
 Ngày thực hiện: 15/12/2026. Phạm vi: bản đồ, địa điểm, Stays và định tuyến/tối ưu lịch trình liên quan.
 
 ## 1. Từ yêu cầu ban đầu đến triển khai
@@ -179,3 +181,46 @@ Luồng tối ưu có thao tác ghi dữ liệu cần kiểm tra với chuyến 
 - https://maplibre.org/maplibre-native/android/examples/getting-started/
 - Liên kết sản phẩm công khai của Dashboard: `https://account.goong.io/assets/pricing-JlerIpj4.js` (tên asset có thể đổi khi Goong triển khai phiên bản mới).
 - Checklist chi tiết và lịch sử triển khai: [GOONG_INTEGRATION_SETUP.md](GOONG_INTEGRATION_SETUP.md).
+
+## 12. Địa điểm hoạt động và bản đồ lịch trình
+
+### Nội dung triển khai
+
+1. Hoạt động có thể lưu ID địa điểm, tên, tỉnh/thành và tọa độ; các trường optional giữ khả năng đọc dữ liệu cũ. Chỉnh địa chỉ bằng tay sẽ bỏ liên kết và tọa độ đã chọn.
+2. Chuyến đi mới giữ metadata vị trí điểm đến khi có. Metadata tỉnh/thành của địa điểm được giữ trong cache Room. Room lên version 7, migration 6→7 chỉ thêm cột, không xóa bảng/dữ liệu.
+3. Mở form thêm/sửa hoạt động → Chọn địa điểm. Khu vực được lấy từ metadata điểm đến; nếu thiếu thì tra cứu, hoặc người dùng chủ động đổi khu vực. Chùa Một Cột có thể xác định tỉnh/thành Hà Nội. Không dùng vị trí điện thoại làm tỉnh mặc định.
+4. Tìm kiếm có `location`, `origin`, `more_compound`, lọc theo province. Bán kính tìm kiếm 200 km không được coi là ranh giới hành chính. Kết quả thiếu province hoặc ngoài tỉnh đã chọn không được nhận. Cách này bảo đảm danh sách được nhận thuộc tỉnh nhưng không bảo đảm API đã trả đủ mọi địa điểm trong tỉnh.
+5. Mốc khoảng cách là hoạt động trước theo giờ có vị trí; nếu thiếu dùng điểm đến. Khoảng cách từ `distance_meters` là tham khảo, không gắn nhãn đường ô tô. Thiếu khoảng cách hiện thông báo, không thay bằng 0. Có Phù hợp nhất/Gần nhất, nhóm từ khóa theo loại hoạt động.
+6. Chỉ resolve vị trí của gợi ý được chọn. Debounce 500 ms, từ khóa tối thiểu 3 ký tự, hủy tìm kiếm cũ. Cache chứa đầy đủ tham số khu vực/mốc; đổi mốc không dùng nhầm khoảng cách cũ.
+7. Tab Lịch trình → Xem bản đồ lịch trình: chọn ngày hoặc Toàn chuyến, marker dạng ngày.thứ tự, màu phân biệt ngày, chọn marker/thẻ, xem địa chỉ/giờ/ghi chú/loại. Các điểm trùng vị trí gom số; vẫn chọn từng hoạt động qua danh sách. Marker số dùng Compose overlay theo camera để giảm phụ thuộc renderer symbol của emulator.
+8. Chú giải và nút Hiện toàn bộ. Hoạt động không có vị trí vẫn hiện trong danh sách và có cảnh báo. Không vẽ đường nối giả trước khi tính tuyến.
+9. Tính đường đi ngày này mới gọi Direction theo từng cặp liền kề, lần lượt, tối đa 30 chặng/lượt. Có tiến trình, dừng, lỗi từng chặng và tổng các chặng tính được. Không nối bắc cầu qua hoạt động thiếu vị trí, không tự nối qua đêm, không tự đổi thứ tự. Chặng hai điểm trùng nhau là 0, không gọi API.
+10. Tối ưu dùng lại tọa độ đã lưu. Với hoạt động cũ chưa có tọa độ, nếu geocode trả nhiều kết quả thì yêu cầu người dùng chọn địa điểm thay vì tự lấy kết quả đầu tiên. Luật bảo vệ giờ cố định giữ nguyên.
+11. Lưu thêm/sửa hoạt động dùng Firestore transaction và kiểm tra OWNER/EDITOR, đọc lịch trình mới nhất trước khi cập nhật. Việc ghi hai hoạt động khác nhau không còn dùng read→update tách rời. Sửa cùng một hoạt động vẫn có quy tắc lần ghi sau thắng; chưa triển khai giao diện giải quyết xung đột theo từng trường. Lỗi lưu hiển thị Snackbar.
+
+### Kiểm tra thủ công từng bước
+
+| Bước | Thao tác | Kết quả cần thấy |
+| --- | --- | --- |
+| 1 | Cài APK cập nhật trên dữ liệu cũ, mở chuyến đi | Không mất lịch trình/địa điểm đã lưu |
+| 2 | Chọn chuyến đi Chùa Một Cột, thêm hoạt động → Chọn địa điểm | Khu vực Hà Nội; có mốc đo khoảng cách |
+| 3 | Tìm “chùa”, đổi Phù hợp nhất/Gần nhất, đổi nhanh từ khóa | Kết quả đúng tỉnh; khoảng cách tham khảo; không hiện lại truy vấn cũ |
+| 4 | Chọn kết quả, lưu, đóng/mở lại hoạt động | Địa điểm và tọa độ còn; marker tương ứng xuất hiện |
+| 5 | Sửa địa chỉ bằng tay sau khi đã chọn | Bỏ tọa độ/ID cũ, không vẽ marker tại nơi trước đó |
+| 6 | Đổi điểm đến của chuyến đi | Bỏ metadata khu vực cũ; form hoạt động xác định khu vực theo điểm đến mới |
+| 7 | Đổi khu vực tìm kiếm rõ ràng sang tỉnh khác | Kết quả lọc theo tỉnh mới, không đổi khu vực âm thầm |
+| 8 | Bản đồ → Toàn chuyến/ngày; chọn thẻ/marker; Hiện toàn bộ | Đúng số thứ tự, ghi chú và khung nhìn; điểm trùng không mất hoạt động |
+| 9 | Tính tuyến ngày có một hoạt động thiếu vị trí ở giữa | Không tạo chặng bỏ qua; cảnh báo thiếu vị trí |
+| 10 | Tính tuyến ngày có đủ vị trí; dừng/đổi ngày giữa chừng | Có kết quả từng chặng, không nhận kết quả cũ vào ngày mới |
+| 11 | Mất mạng hoặc dịch vụ lỗi | Hiện lỗi, không mất dữ liệu và không crash; các thao tác xem danh sách không cần gọi lại REST |
+| 12 | Hai tài khoản cùng thêm hai hoạt động khác nhau | Cả hai hoạt động được giữ; VIEWER không sửa được |
+
+### Kết quả kiểm tra phần mới
+
+- Unit test: 38 test đạt trong lượt chạy hiện tại, gồm tỉnh/thành, khoảng cách, vị trí không hợp lệ, dữ liệu JSON cũ/mới và chặng thiếu vị trí.
+- Instrumentation migration trên emulator riêng: `migrateVersions2Through6To7_preservesDataAndValidatesSchema` đạt, kiểm tra các fixture v2, v3, v4, hai biến thể v5 và v6 lên v7.
+- Autocomplete theo khu vực đã được thử request thật với mốc Chùa Một Cột: trả province Hà Nội và distance_meters. Không chạy thêm request cho từng gợi ý để lấy khoảng cách.
+- UI instrumentation: `ItineraryMapUiTest.missingLocationsRemainVisibleAndDaysCanBeSwitched` đạt trên Android: chuyển ngày/toàn chuyến, giữ hoạt động không có vị trí và thông báo không đủ hai điểm liền kề. Test dùng dữ liệu không tọa độ nên không gọi Goong hoặc tốn quota.
+- Đã nâng riêng thư viện kiểm thử lên AndroidX JUnit 1.3.0/Espresso 3.7.0 vì bản Espresso cũ gọi InputManager.getInstance đã không còn trên image Android 17. Tham chiếu bản sửa: https://developer.android.com/jetpack/androidx/releases/test . Không thay đổi thư viện runtime của ứng dụng cho việc này.
+- Debug, APK instrumentation và release có R8 đã build thành công. APK release chưa ký phát hành. Đường dẫn bản cài thử: `app/build/outputs/apk/debug/app-debug.apk`.
+- Chưa nghiệm thu đầu cuối việc thêm/sửa bằng tài khoản thật trên Firestore, thao tác đồng thời hai tài khoản, marker đánh số và tuyến thật của màn hình mới trên thiết bị. Không dùng kết quả unit/UI không tọa độ để khẳng định các phần đó đã chạy thực tế. Các kiểm tra live Goong ở mục 4/8 thuộc lượt trước.

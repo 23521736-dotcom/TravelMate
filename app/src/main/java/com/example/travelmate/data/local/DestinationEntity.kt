@@ -31,7 +31,8 @@ data class DestinationEntity(
     val wikiDescription: String? = null,
     val wikiArticleUrl: String? = null,
     val wikiLastUpdated: Long = 0L,
-    val isSavedOffline: Boolean = false
+    val isSavedOffline: Boolean = false,
+    @androidx.room.ColumnInfo(defaultValue = "''") val province: String = ""
 )
 
 class Converters {

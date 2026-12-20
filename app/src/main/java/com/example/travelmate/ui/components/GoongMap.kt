@@ -12,6 +12,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.Color
 import com.example.travelmate.BuildConfig
 import com.example.travelmate.domain.model.GeoPoint
 import org.maplibre.android.MapLibre
@@ -23,7 +28,8 @@ import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 
-data class MapPin(val id: String, val title: String, val point: GeoPoint)
+data class MapPin(val id: String, val title: String, val point: GeoPoint, val number: String? = null, val color: Int = 0xFF1565C0.toInt())
+data class MapLine(val points: List<GeoPoint>, val color: Int = 0xFF2196F3.toInt())
 
 /** A single MapView per composition; no REST calls on camera movement or recomposition. */
 @Composable
@@ -33,7 +39,10 @@ fun GoongMap(
     route: List<GeoPoint> = emptyList(),
     onPinClick: (String) -> Unit = {},
     onPointSelected: (GeoPoint) -> Unit = {},
-    onLoaded: () -> Unit = {}
+    onLoaded: () -> Unit = {},
+    lines: List<MapLine> = emptyList(),
+    focusedPinId: String? = null,
+    fitKey: Int = 0
 ) {
     val availability = MapFeatureAvailability.current()
     if (!availability.mapReady) {
@@ -47,13 +56,15 @@ fun GoongMap(
         return
     }
     var attempt by remember { mutableIntStateOf(0) }
-    key(attempt) { NativeGoongMap(pins, modifier, route, onPinClick, onPointSelected, onRetry = { attempt++ }, onLoaded = onLoaded) }
+    key(attempt) { NativeGoongMap(pins, modifier, route, onPinClick, onPointSelected, onRetry = { attempt++ }, onLoaded = onLoaded,
+        lines = lines, focusedPinId = focusedPinId, fitKey = fitKey) }
 }
 
 @Composable
 private fun NativeGoongMap(
     pins: List<MapPin>, modifier: Modifier, route: List<GeoPoint>,
-    onPinClick: (String) -> Unit, onPointSelected: (GeoPoint) -> Unit, onRetry: () -> Unit, onLoaded: () -> Unit
+    onPinClick: (String) -> Unit, onPointSelected: (GeoPoint) -> Unit, onRetry: () -> Unit, onLoaded: () -> Unit,
+    lines: List<MapLine>, focusedPinId: String?, fitKey: Int
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -63,6 +74,12 @@ private fun NativeGoongMap(
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var loaded by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
+    var cameraRevision by remember { mutableIntStateOf(0) }
+    DisposableEffect(map) {
+        val listener = MapLibreMap.OnCameraMoveListener { cameraRevision++ }
+        map?.addOnCameraMoveListener(listener)
+        onDispose { map?.removeOnCameraMoveListener(listener) }
+    }
     LaunchedEffect(loaded) {
         if (!loaded) { delay(20_000); failed = true }
     }
@@ -112,20 +129,41 @@ private fun NativeGoongMap(
             view.onDestroy()
         }
     }
-    LaunchedEffect(map, loaded, pins, route) {
+    LaunchedEffect(map, loaded, pins, route, lines, fitKey) {
         val ready = map ?: return@LaunchedEffect
         if (!loaded) return@LaunchedEffect
         ready.clear()
-        pins.forEach { pin ->
+        pins.filter { it.number == null }.forEach { pin ->
             ready.addMarker(MarkerOptions().position(LatLng(pin.point.latitude, pin.point.longitude)).title(pin.title).snippet(pin.id))
         }
         if (route.size > 1) ready.addPolyline(PolylineOptions().addAll(route.map { LatLng(it.latitude, it.longitude) }).color(android.graphics.Color.rgb(33, 150, 243)).width(4f))
+        lines.filter { it.points.size > 1 }.forEach { line -> ready.addPolyline(PolylineOptions().addAll(line.points.map { LatLng(it.latitude, it.longitude) }).color(line.color).width(4f)) }
         val points = (pins.map { it.point } + route).distinct()
         if (points.size > 1) ready.moveCamera(CameraUpdateFactory.newLatLngBounds(LatLngBounds.Builder().includes(points.map { LatLng(it.latitude, it.longitude) }).build(), 70))
         else points.firstOrNull()?.let { ready.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(it.latitude, it.longitude), 14.0)) }
     }
-    Box(modifier) {
+    LaunchedEffect(map, loaded, focusedPinId) {
+        if (loaded) pins.firstOrNull { it.id == focusedPinId }?.let { pin ->
+            map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(pin.point.latitude, pin.point.longitude), 15.0))
+        }
+    }
+    val density = LocalDensity.current
+    Box(modifier.clipToBounds()) {
         AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
+        // Compose overlays avoid the emulator OpenGL symbol-rendering issue for itinerary numbers.
+        // Group equal coordinates so every activity remains selectable in the list.
+        if (loaded && !failed) {
+            val revision = cameraRevision
+            pins.filter { it.number != null }.groupBy { it.point }.forEach { (point, group) ->
+                val screen = remember(map, point, revision, fitKey, lines) { map?.projection?.toScreenLocation(LatLng(point.latitude, point.longitude)) }
+                if (screen != null) Surface(
+                    modifier = Modifier.offset { IntOffset(screen.x.toInt() - with(density) { 24.dp.roundToPx() }, screen.y.toInt() - with(density) { 18.dp.roundToPx() }) }
+                        .clickable { pinClick(group.first().id) },
+                    color = Color(group.first().color), contentColor = Color.White, shape = MaterialTheme.shapes.small,
+                    border = androidx.compose.foundation.BorderStroke(if (group.any { it.id == focusedPinId }) 3.dp else 1.dp, Color.White)
+                ) { Text(group.joinToString("/") { it.number.orEmpty() }, modifier = Modifier.padding(6.dp), style = MaterialTheme.typography.labelMedium) }
+            }
+        }
         if (!loaded || failed) Surface(Modifier.fillMaxSize()) {
             Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 if (failed) {

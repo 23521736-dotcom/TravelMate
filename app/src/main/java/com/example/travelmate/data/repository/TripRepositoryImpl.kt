@@ -22,6 +22,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -174,6 +175,7 @@ class TripRepositoryImpl @Inject constructor(
             if (error != null) {
                 android.util.Log.e("TripRepo", "Firestore listener cancelled: ${error.message}")
                 // Room remains the source of data while Firestore is unavailable.
+                trySend(NetworkResult.Error("Chưa cập nhật được danh sách chuyến đi từ máy chủ.", error))
                 return@addSnapshotListener
             }
 
@@ -235,6 +237,7 @@ class TripRepositoryImpl @Inject constructor(
                     throw cancelled
                 } catch (e: Exception) {
                     android.util.Log.e("TripRepo", "Sync flow crashed", e)
+                    trySend(NetworkResult.Error("Chưa cập nhật được danh sách chuyến đi từ máy chủ.", e))
                 }
             }
         }
@@ -246,10 +249,17 @@ class TripRepositoryImpl @Inject constructor(
     }
 
     override fun getTripById(tripId: String): Flow<NetworkResult<Trip>> = callbackFlow {
+        if (tripId.isBlank() || '/' in tripId) {
+            trySend(NetworkResult.Error("Mã chuyến đi không hợp lệ."))
+            close()
+            return@callbackFlow
+        }
         trySend(NetworkResult.Loading)
         var cachedTrip: Trip? = null
         val localCacheJob = launch {
-            tripDao.observeTripById(tripId).collect { entity ->
+            tripDao.observeTripById(tripId).catch { error ->
+                trySend(NetworkResult.Error("Chưa đọc được chuyến đi đã lưu trên thiết bị.", error))
+            }.collect { entity ->
                 cachedTrip = entity?.toDomainModel()?.let { it.copy(status = it.getCalculatedStatus()) }
                 cachedTrip?.let { trySend(NetworkResult.Success(it)) }
             }
@@ -257,6 +267,7 @@ class TripRepositoryImpl @Inject constructor(
         val registration = tripsRef.document(tripId).addSnapshotListener { snapshot, error ->
             if (error != null) {
                 android.util.Log.w("TripRepo", "Trip detail listener unavailable: ${error.message}")
+                trySend(NetworkResult.Error("Chưa cập nhật được chuyến đi từ máy chủ. Vui lòng thử lại.", error))
                 return@addSnapshotListener
             }
 
@@ -264,8 +275,14 @@ class TripRepositoryImpl @Inject constructor(
                 val trip = snapshot?.toObject(Trip::class.java)?.copy(id = snapshot.id)
                 if (trip != null) {
                     launch {
-                        withContext(Dispatchers.IO) {
-                            tripDao.cacheRemoteTrip(trip.toEntity(SyncStatus.SYNCED))
+                        try {
+                            withContext(Dispatchers.IO) {
+                                tripDao.cacheRemoteTrip(trip.toEntity(SyncStatus.SYNCED))
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            trySend(NetworkResult.Error("Chưa lưu được dữ liệu chuyến đi trên thiết bị.", error))
                         }
                     }
                 } else if (cachedTrip == null) {
@@ -273,6 +290,7 @@ class TripRepositoryImpl @Inject constructor(
                 }
             } catch (e: Exception) {
                 android.util.Log.e("TripRepo", "Error mapping trip $tripId", e)
+                trySend(NetworkResult.Error("Chưa đọc được thông tin chuyến đi.", e))
             }
         }
         awaitClose {
@@ -361,61 +379,40 @@ class TripRepositoryImpl @Inject constructor(
         }.commit().await()
     }
 
-    override fun addActivity(tripId: String, dayIndex: Int, activity: TripActivity): Flow<NetworkResult<Unit>> = callbackFlow {
-        trySend(NetworkResult.Loading)
-        launch {
-            try {
-                val tripRef = tripsRef.document(tripId)
-                val trip = tripRef.get().await().toObject(Trip::class.java)
-                if (trip != null) {
-                    val updatedItinerary = trip.itinerary.toMutableList()
-                    while (updatedItinerary.size <= dayIndex) {
-                        updatedItinerary.add(ItineraryDay(dayNumber = updatedItinerary.size + 1))
-                    }
-                    val day = updatedItinerary[dayIndex]
-                    val activityId = activity.id.ifEmpty { tripsRef.document().id }
-                    val sortedActivities = (day.activities + activity.copy(id = activityId)).sortedBy { parseTimeHelper(it.time) }
-                    updatedItinerary[dayIndex] = day.copy(activities = sortedActivities)
-                    tripRef.update("itinerary", updatedItinerary).await()
-                    trySend(NetworkResult.Success(Unit))
-                } else {
-                    trySend(NetworkResult.Error("Khong tim thay chuyen di"))
-                }
-            } catch (e: Exception) {
-                trySend(NetworkResult.Error("Loi them hoat dong: ${e.message}"))
-            } finally {
-                close()
-            }
-        }
-        awaitClose()
-    }
+    override fun addActivity(tripId: String, dayIndex: Int, activity: TripActivity): Flow<NetworkResult<Unit>> =
+        saveItineraryActivity(tripId, dayIndex, activity, adding = true)
 
-    override fun updateActivity(tripId: String, dayIndex: Int, activity: TripActivity): Flow<NetworkResult<Unit>> = callbackFlow {
-        trySend(NetworkResult.Loading)
-        launch {
-            try {
-                val tripRef = tripsRef.document(tripId)
-                val trip = tripRef.get().await().toObject(Trip::class.java)
-                if (trip != null && dayIndex < trip.itinerary.size) {
-                    val updatedItinerary = trip.itinerary.toMutableList()
-                    val day = updatedItinerary[dayIndex]
-                    val sortedActivities = day.activities
-                        .map { if (it.id == activity.id) activity else it }
-                        .sortedBy { parseTimeHelper(it.time) }
-                    updatedItinerary[dayIndex] = day.copy(activities = sortedActivities)
-                    tripRef.update("itinerary", updatedItinerary).await()
-                    trySend(NetworkResult.Success(Unit))
-                } else {
-                    trySend(NetworkResult.Error("Khong tim thay du lieu"))
+    override fun updateActivity(tripId: String, dayIndex: Int, activity: TripActivity): Flow<NetworkResult<Unit>> =
+        saveItineraryActivity(tripId, dayIndex, activity, adding = false)
+
+    private fun saveItineraryActivity(tripId: String, dayIndex: Int, activity: TripActivity, adding: Boolean): Flow<NetworkResult<Unit>> = kotlinx.coroutines.flow.flow {
+        emit(NetworkResult.Loading)
+        try {
+            require(dayIndex >= 0) { "Ngày không hợp lệ." }
+            val uid = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: error("Bạn cần đăng nhập.")
+            val ref = tripsRef.document(tripId)
+            val finalActivity = if (adding) activity.copy(id = activity.id.ifBlank { tripsRef.document().id }) else activity
+            firestore.runTransaction { transaction ->
+                val member = transaction.get(tripMembers(tripId).document(uid)).toObject(TripMember::class.java)
+                require(member?.role == TripMember.ROLE_OWNER || member?.role == TripMember.ROLE_EDITOR) { "Bạn không có quyền sửa lịch trình." }
+                val current = transaction.get(ref).toObject(Trip::class.java) ?: error("Không tìm thấy chuyến đi.")
+                val days = current.itinerary.toMutableList()
+                if (adding) {
+                    require(dayIndex < current.durationDays.coerceAtLeast(days.size).coerceAtLeast(1)) { "Ngày nằm ngoài chuyến đi." }
+                    while (days.size <= dayIndex) days.add(ItineraryDay(dayNumber = days.size + 1))
                 }
-            } catch (e: Exception) {
-                trySend(NetworkResult.Error("Loi cap nhat: ${e.message}"))
-            } finally {
-                close()
-            }
-        }
-        awaitClose()
-    }
+                val day = days.getOrNull(dayIndex) ?: error("Không tìm thấy ngày.")
+                val activities = if (adding) day.activities + finalActivity else {
+                    require(day.activities.any { it.id == finalActivity.id }) { "Hoạt động đã bị xóa. Hãy tải lại lịch trình." }
+                    day.activities.map { if (it.id == finalActivity.id) finalActivity else it }
+                }
+                days[dayIndex] = day.copy(activities = activities.sortedBy { parseTimeHelper(it.time) })
+                transaction.update(ref, "itinerary", days)
+            }.await()
+            emit(NetworkResult.Success(Unit))
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { emit(NetworkResult.Error(e.message ?: "Không lưu được hoạt động.", e)) }
+    }.flowOn(Dispatchers.IO)
 
     private fun parseTimeHelper(timeStr: String): Int {
         return try {
@@ -577,6 +574,7 @@ class TripRepositoryImpl @Inject constructor(
         val registration = expensesRef.whereEqualTo("tripId", tripId).addSnapshotListener { snapshot, error ->
             if (error != null) {
                 android.util.Log.w("TripRepo", "Trip expense listener unavailable: ${error.message}")
+                trySend(NetworkResult.Error("Chưa cập nhật được chi tiêu từ máy chủ.", error))
                 return@addSnapshotListener
             }
             try {
@@ -591,6 +589,7 @@ class TripRepositoryImpl @Inject constructor(
                 }
             } catch (e: Exception) {
                 android.util.Log.e("TripRepo", "Error mapping expenses for trip $tripId", e)
+                trySend(NetworkResult.Error("Chưa đọc được chi tiêu của chuyến đi.", e))
             }
         }
         awaitClose {

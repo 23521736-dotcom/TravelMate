@@ -58,4 +58,15 @@ class GoongPlaceRepository @Inject constructor(
         val params = mapOf("latlng" to point.asQuery())
         return request("reverse", params) { api.geocode(params) }.items("results").map { it.asGoongDestination() }
     }
+
+    override suspend fun searchInArea(query: String, area: PlaceSearchArea, origin: GeoPoint): List<PlaceSuggestion> {
+        val input = query.trim()
+        if (input.length < 3) return emptyList()
+        require(input.length <= 200)
+        // Province filtering is independent of the circular location bias.
+        val params = mapOf("input" to "$input ${area.province}", "location" to area.center.asQuery(),
+            "origin" to origin.asQuery(), "radius" to "200", "limit" to "10", "more_compound" to "true")
+        return request("autocomplete", params) { api.autocomplete(params) }.items("predictions")
+            .mapNotNull { it.asAreaSuggestion(area.province) }.distinctBy { it.id }
+    }
 }

@@ -1,4 +1,7 @@
 package com.example.travelmate.ui.screen
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.LinearProgressIndicator
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -80,22 +83,50 @@ fun StaySearchScreen(
     var radiusKm by remember { mutableStateOf(3) }
     var mapMode by remember { mutableStateOf(false) }
     var compareMap by remember { mutableStateOf(false) }
+    var editCriteria by remember { mutableStateOf(false) }
+    var editCenter by remember { mutableStateOf(false) }
+    var sort by remember { mutableIntStateOf(0) }
+    var showFilters by remember { mutableStateOf(false) }
+    var minScore by remember { mutableStateOf(0.0) }
+    var minStars by remember { mutableStateOf(0.0) }
+    var maxPrice by remember { mutableStateOf<Double?>(null) }
+    if (showFilters) com.example.travelmate.ui.components.StayFilterDialog(minScore, minStars, maxPrice, state.criteria?.currency.orEmpty(), { showFilters = false }) { score, stars, price ->
+        minScore = score; minStars = stars; maxPrice = price; showFilters = false
+    }
+    var selectedMapId by remember { mutableStateOf<String?>(null) }
+    var draftCenter by remember { mutableStateOf<com.example.travelmate.domain.model.GeoPoint?>(null) }
+    val placeViewModel: com.example.travelmate.ui.viewmodel.ActivityPlaceViewModel = hiltViewModel()
+    if (editCriteria) state.criteria?.let { criteria ->
+        com.example.travelmate.ui.components.StaySearchCriteriaDialog(criteria, { editCriteria = false }) { viewModel.applyCriteria(it); editCriteria = false }
+    }
+    if (editCenter) com.example.travelmate.ui.components.ActivityPlacePicker(placeViewModel, "Stay") {
+        placeViewModel.uiState.value.selected?.let { viewModel.chooseCenter(it, radiusKm) }
+        placeViewModel.close(); editCenter = false
+    }
 
     LaunchedEffect(tripId) { viewModel.searchForTrip(tripId, radiusKm) }
 
-    val hotels = remember(state.hotels, selectedType) {
-        if (selectedType == "Tất cả") state.hotels
+    val hotels = remember(state.hotels, selectedType, sort, state.center, state.listRates, minScore, minStars, maxPrice) {
+        val filtered = if (selectedType == "Tất cả") state.hotels
         else state.hotels.filter { hotel ->
             val type = hotel.type.orEmpty()
-            if (selectedType == "Hotel") type.isBlank() || type.all(Char::isDigit) || type.contains("hotel", ignoreCase = true)
+            if (selectedType == "Hotel") type.contains("hotel", ignoreCase = true) && !type.contains("hostel", ignoreCase = true)
             else type.contains(selectedType, ignoreCase = true)
+        }
+        val matches = filtered.filter { hotel -> (minScore == 0.0 || (hotel.rating ?: -1.0) >= minScore) &&
+            (minStars == 0.0 || (hotel.starRating ?: -1.0) >= minStars) && (maxPrice == null || (state.listRates[hotel.id]?.totalPrice ?: Double.MAX_VALUE) <= maxPrice!!) }
+        when (sort) {
+            1 -> matches.sortedBy { hotel -> hotelDistance(hotel, state.center) ?: Double.MAX_VALUE }
+            2 -> matches.sortedBy { state.listRates[it.id]?.totalPrice ?: Double.MAX_VALUE }
+            3 -> matches.sortedByDescending { it.rating ?: -1.0 }
+            else -> matches
         }
     }
     val hotelPins = remember(hotels) { hotels.mapNotNull { hotel ->
         val lat = hotel.latitude ?: return@mapNotNull null
         val lng = hotel.longitude ?: return@mapNotNull null
         if (!lat.isFinite() || !lng.isFinite() || lat !in -90.0..90.0 || lng !in -180.0..180.0 || (lat == 0.0 && lng == 0.0)) return@mapNotNull null
-        com.example.travelmate.ui.components.MapPin(hotel.id, hotel.name, com.example.travelmate.domain.model.GeoPoint(lat, lng))
+        com.example.travelmate.ui.components.MapPin(hotel.id, hotel.name, com.example.travelmate.domain.model.GeoPoint(lat, lng), (hotels.indexOf(hotel) + 1).toString())
     } }
     if (compareMap && hotelPins.isNotEmpty()) com.example.travelmate.ui.components.MapToolsDialog(
         target = hotelPins.first(), onDismiss = { compareMap = false }, candidates = hotelPins.take(10)
@@ -126,7 +157,7 @@ fun StaySearchScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                IconButton(onClick = { viewModel.searchForTrip(tripId, radiusKm) }) {
+                IconButton(onClick = { viewModel.searchForTrip(tripId, radiusKm, forceRefresh = true) }) {
                     Icon(Icons.Default.Refresh, contentDescription = "Tìm lại", tint = BluePrimary)
                 }
                 Surface(color = BluePrimary, shape = CircleShape, modifier = Modifier.size(34.dp)) {
@@ -142,7 +173,7 @@ fun StaySearchScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).clickable(enabled = state.trip != null) { state.trip?.let { placeViewModel.open(it, null, null); editCenter = true } },
                     color = Color.White,
                     shape = RoundedCornerShape(15.dp),
                     border = BorderStroke(1.dp, Color(0xFFE7EBF5))
@@ -164,6 +195,20 @@ fun StaySearchScreen(
                     leadingIcon = { Icon(Icons.Default.Tune, null, modifier = Modifier.size(14.dp)) }
                 )
             }
+
+            state.criteria?.let { criteria -> TextButton(onClick = { editCriteria = true }) {
+                Text("${criteria.checkIn} → ${criteria.checkOut} • ${criteria.rooms} phòng • ${criteria.adultsPerRoom} người lớn/phòng • ${criteria.childrenAges.size} trẻ em")
+            } }
+            Row {
+                TextButton(onClick = { showFilters = true }) { Text("Bộ lọc") }
+                TextButton(onClick = { sort = (sort + 1) % 4 }) { Text(listOf("Phù hợp", "Gần nhất", "Giá đã tải ↑", "Đánh giá ↓")[sort]) }
+                TextButton(onClick = { viewModel.checkVisibleRates(state.hotels.take(20).map { it.id }) }, enabled = state.hotels.isNotEmpty() && !state.isLoadingRates) { Text("Kiểm tra giá 20 chỗ ở đã tải") }
+            }
+            Text("Bộ lọc/sắp xếp áp dụng cho kết quả đã tải. Giá chưa có không có nghĩa đã hết phòng.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
+            if (state.isLoadingRates) LinearProgressIndicator(Modifier.fillMaxWidth())
+            state.ratesError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp)) }
+            state.ratesUpdatedAt?.let { Text("Giá cập nhật ${SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(it))} • tổng theo điều kiện đã chọn", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp)) }
+            if (state.hotels.isNotEmpty()) state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp)) }
 
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 listOf("Tất cả", "Hotel", "Hostel", "Guest house").forEach { type ->
@@ -194,7 +239,7 @@ fun StaySearchScreen(
                 }
                 state.error != null && state.hotels.isEmpty() -> EmptyStaySearch(
                     message = state.error ?: "Không thể tải danh sách.",
-                    action = { viewModel.searchForTrip(tripId, radiusKm) },
+                    action = { viewModel.searchForTrip(tripId, radiusKm, forceRefresh = true) },
                     actionLabel = "Thử lại"
                 )
                 mapMode && hotels.isEmpty() -> EmptyStaySearch(
@@ -210,13 +255,17 @@ fun StaySearchScreen(
                     com.example.travelmate.ui.components.GoongMap(
                     pins = hotelPins,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                    onPinClick = onPlaceClick
+                    onPinClick = { selectedMapId = it }, focusedPinId = selectedMapId,
+                    onPointSelected = { draftCenter = it }
                     )
+                    Text("Nhấn giữ bản đồ để chọn mốc tìm mới. Kéo/zoom không tự tìm lại.", style = MaterialTheme.typography.bodySmall)
+                    draftCenter?.let { point -> TextButton(onClick = { viewModel.chooseCenter(com.example.travelmate.domain.model.Destination(name = "Mốc đã chọn trên bản đồ", latitude = point.latitude, longitude = point.longitude), radiusKm); draftCenter = null; selectedMapId = null }) { Text("Tìm quanh điểm vừa chọn") } }
+                    hotels.firstOrNull { it.id == selectedMapId }?.let { hotel -> HotelSearchCard(hotel, hotelDistance(hotel, state.center), state.listRates[hotel.id]) { onPlaceClick(hotel.id) } }
                 }
                 hotels.isEmpty() -> EmptyStaySearch(
                     message = if (state.hotels.isEmpty()) "Chưa tìm thấy chỗ ở trong khu vực này." else "Không có kết quả cho loại chỗ ở đã chọn.",
                     action = {
-                        if (state.hotels.isNotEmpty()) selectedType = "Tất cả"
+                        if (state.hotels.isNotEmpty()) { selectedType = "Tất cả"; minScore = 0.0; minStars = 0.0; maxPrice = null }
                         else {
                             radiusKm = (radiusKm + 2).coerceAtMost(50)
                             viewModel.searchForTrip(tripId, radiusKm)
@@ -230,8 +279,9 @@ fun StaySearchScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(hotels, key = { it.id }) { hotel ->
-                        HotelSearchCard(hotel) { onPlaceClick(hotel.id) }
+                        HotelSearchCard(hotel, hotelDistance(hotel, state.center), state.listRates[hotel.id]) { onPlaceClick(hotel.id) }
                     }
+                    if (state.hasMore) item { Button(onClick = viewModel::loadMore, enabled = !state.isLoadingMore) { Text(if (state.isLoadingMore) "Đang tải…" else "Tải thêm chỗ ở") } }
                     item {
                         Text("Dữ liệu khách sạn được cung cấp bởi Nuitee", color = GrayText, fontSize = 9.sp,
                             modifier = Modifier.fillMaxWidth().padding(12.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
@@ -243,7 +293,7 @@ fun StaySearchScreen(
 }
 
 @Composable
-private fun HotelSearchCard(hotel: HotelSummary, onClick: () -> Unit) {
+private fun HotelSearchCard(hotel: HotelSummary, distance: Double? = null, quote: com.example.travelmate.domain.model.HotelRateQuote? = null, onClick: () -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
         shape = RoundedCornerShape(13.dp),
@@ -266,16 +316,25 @@ private fun HotelSearchCard(hotel: HotelSummary, onClick: () -> Unit) {
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(hotel.name, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val typeLabel = hotel.type?.takeUnless { it.all(Char::isDigit) } ?: "Hotel"
+                val typeLabel = hotel.type?.takeUnless { it.all(Char::isDigit) } ?: "Chưa phân loại"
                 Text(typeLabel, fontSize = 10.sp, color = BluePrimary, modifier = Modifier.padding(top = 4.dp))
                 hotel.rating?.let { rating ->
-                    Text("★ ${"%.1f".format(Locale.US, rating)}${hotel.reviewCount?.let { " ($it đánh giá)" }.orEmpty()}", fontSize = 11.sp, color = Color(0xFFE58A00), modifier = Modifier.padding(top = 3.dp))
+                    Text("${"%.1f".format(Locale.US, rating)}/10${hotel.reviewCount?.let { " ($it đánh giá)" }.orEmpty()}", fontSize = 11.sp, color = Color(0xFFE58A00), modifier = Modifier.padding(top = 3.dp))
                 }
+                hotel.starRating?.let { Text("Hạng ${it} sao", fontSize = 10.sp) }
+                distance?.let { Text("≈ %.1f km đường chim bay từ mốc".format(it / 1000), fontSize = 10.sp) }
+                Text(quote?.totalPrice?.let { "Tổng từ %,.0f ${quote.currency.orEmpty()}".format(it) } ?: "Chưa có báo giá", fontSize = 11.sp, color = BluePrimary)
                 Text(hotel.address.ifBlank { "Chưa có địa chỉ" }, fontSize = 10.sp, color = GrayText,
                     modifier = Modifier.padding(top = 5.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
     }
+}
+
+private fun hotelDistance(hotel: HotelSummary, center: com.example.travelmate.domain.model.GeoPoint?): Double? {
+    if (center == null) return null
+    val point = runCatching { com.example.travelmate.domain.model.GeoPoint(hotel.latitude ?: return null, hotel.longitude ?: return null) }.getOrNull() ?: return null
+    return com.example.travelmate.domain.model.straightDistance(center, point)
 }
 
 @Composable

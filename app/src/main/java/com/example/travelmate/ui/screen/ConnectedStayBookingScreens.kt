@@ -2,6 +2,7 @@ package com.example.travelmate.ui.screen
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -90,6 +91,8 @@ fun StayDetailScreen(
     val state by viewModel.uiState.collectAsState()
     LaunchedEffect(tripId, hotelId) { viewModel.loadHotel(tripId, hotelId) }
     var showMap by remember { mutableStateOf(false) }
+    var selectedPhoto by remember(hotelId) { mutableStateOf<String?>(null) }
+    if (selectedPhoto != null) com.example.travelmate.ui.screen.components.ImageViewerDialog(selectedPhoto!!) { selectedPhoto = null }
     val detail = state.hotelDetails
     val hotel = detail?.hotel
     val images = remember(detail) {
@@ -139,7 +142,10 @@ fun StayDetailScreen(
                 Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(bottom = 12.dp)
             ) {
                 if (images.isNotEmpty()) {
-                    AsyncImage(images.first(), hotel.name, Modifier.fillMaxWidth().height(220.dp), contentScale = ContentScale.Crop)
+                    AsyncImage(images.first(), hotel.name, Modifier.fillMaxWidth().height(220.dp).clickable { selectedPhoto = images.first() }, contentScale = ContentScale.Crop)
+                    androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(8.dp)) {
+                        items(images.size) { index -> AsyncImage(images[index], "Ảnh ${index + 1}", Modifier.size(90.dp).clickable { selectedPhoto = images[index] }, contentScale = ContentScale.Crop) }
+                    }
                 } else {
                     Box(Modifier.fillMaxWidth().height(180.dp).background(Color(0xFFE6F0FF)), contentAlignment = Alignment.Center) {
                         Icon(Icons.Default.Hotel, null, tint = BluePrimary, modifier = Modifier.size(50.dp))
@@ -149,8 +155,9 @@ fun StayDetailScreen(
                     Text(hotel.name, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
                     Row(Modifier.padding(top = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Star, null, tint = Color(0xFFFF9800), modifier = Modifier.size(16.dp))
-                        Text(hotel.rating?.let { "${"%.1f".format(Locale.US, it)}${hotel.reviewCount?.let { count -> " ($count đánh giá)" }.orEmpty()}" } ?: "Chưa có đánh giá", fontSize = 12.sp, color = GrayText)
+                        Text(hotel.rating?.let { "${"%.1f".format(Locale.US, it)}/10${hotel.reviewCount?.let { count -> " ($count đánh giá)" }.orEmpty()}" } ?: "Chưa có đánh giá", fontSize = 12.sp, color = GrayText)
                         hotel.type?.let { Text(" • $it", fontSize = 11.sp, color = BluePrimary, modifier = Modifier.padding(start = 5.dp)) }
+                        hotel.starRating?.let { Text(" • $it sao", fontSize = 11.sp) }
                     }
                     Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.LocationOn, null, tint = BluePrimary, modifier = Modifier.size(16.dp))
@@ -180,7 +187,9 @@ fun StayDetailScreen(
                             }
                         }
                     }
-                    Text("Giá theo ngày chuyến đi", fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.padding(top = 20.dp, bottom = 8.dp))
+                    Text("Giá theo điều kiện tìm kiếm", fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.padding(top = 20.dp, bottom = 8.dp))
+                    state.criteria?.let { Text("${it.checkIn} → ${it.checkOut} • ${it.rooms} phòng • ${it.adultsPerRoom} người lớn/phòng • ${it.childrenAges.size} trẻ em", fontSize = 11.sp) }
+                    Text("Tổng theo báo giá nhà cung cấp. Xem điều kiện thuế/phí trước khi đặt; đây chưa phải xác nhận đặt phòng.", fontSize = 11.sp, color = GrayText)
                     when {
                         state.isLoadingRates -> Row(verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = BluePrimary)
@@ -192,7 +201,11 @@ fun StayDetailScreen(
                     }
 
                     Text("Đánh giá của khách", fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.padding(top = 20.dp, bottom = 8.dp))
-                    if (state.reviews.isEmpty()) {
+                    if (state.isLoadingReviews) {
+                        Text("Đang tải đánh giá…")
+                    } else if (state.reviewsError != null) {
+                        Text(state.reviewsError.orEmpty(), color = MaterialTheme.colorScheme.error)
+                    } else if (state.reviews.isEmpty()) {
                         Text("Chưa có đánh giá để hiển thị.", color = GrayText, fontSize = 12.sp)
                     } else {
                         state.reviews.take(5).forEach { review ->
@@ -200,7 +213,7 @@ fun StayDetailScreen(
                                 Column(Modifier.padding(12.dp)) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                         Text(review.author ?: "Khách", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                        review.score?.let { Text("★ ${"%.1f".format(Locale.US, it)}", color = Color(0xFFE58A00), fontSize = 11.sp) }
+                                        review.score?.let { Text("${"%.1f".format(Locale.US, it)}/10", color = Color(0xFFE58A00), fontSize = 11.sp) }
                                     }
                                     review.title?.let { Text(it, fontWeight = FontWeight.Medium, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp)) }
                                     review.positive?.takeIf(String::isNotBlank)?.let { Text(it, fontSize = 11.sp, color = GrayText, modifier = Modifier.padding(top = 4.dp)) }
@@ -240,7 +253,7 @@ private fun RateCard(rate: HotelRateQuote) {
                 Text(rate.totalPrice?.let { "${String.format(Locale.US, "%,.2f", it)} ${rate.currency.orEmpty()}" } ?: "Không có giá", color = BluePrimary, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
                 Text(when (rate.refundable) { true -> "Có thể hoàn"; false -> "Không hoàn"; null -> "Chưa rõ điều kiện" }, color = GrayText, fontSize = 10.sp)
             }
-            rate.cancellationDeadline?.let { Text("Hạn hủy theo giờ khách sạn: $it", fontSize = 10.sp, color = GrayText, modifier = Modifier.padding(top = 4.dp)) }
+            rate.cancellationDeadline?.let { Text("Hạn hủy do nhà cung cấp trả về: $it", fontSize = 10.sp, color = GrayText, modifier = Modifier.padding(top = 4.dp)) }
         }
     }
 }
@@ -259,6 +272,7 @@ fun SaveStayScreen(
     var rooms by remember { mutableIntStateOf(1) }
     var notes by remember { mutableStateOf("") }
     LaunchedEffect(tripId, hotelId) { viewModel.loadShortlistContext(tripId, hotelId) }
+    LaunchedEffect(state.criteria) { state.criteria?.let { guests = it.rooms * it.adultsPerRoom + it.childrenAges.size; rooms = it.rooms } }
 
     Scaffold(
         containerColor = GrayBackground,
@@ -303,10 +317,11 @@ fun SaveStayScreen(
                 }
                 FormSectionTitle("NGÀY LƯU TRÚ")
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    StayDateCard("Nhận phòng", state.trip?.startDate, Modifier.weight(1f))
-                    StayDateCard("Trả phòng", state.trip?.endDate, Modifier.weight(1f))
+                    StayDateCard("Nhận phòng", state.criteria?.checkIn?.let(::stayDateMillis) ?: state.trip?.startDate, Modifier.weight(1f))
+                    StayDateCard("Trả phòng", state.criteria?.checkOut?.let(::stayDateMillis) ?: state.trip?.endDate, Modifier.weight(1f))
                 }
-                Text("Ngày lấy từ lịch chuyến đi", fontSize = 11.sp, color = GrayText, modifier = Modifier.padding(top = 8.dp))
+                Text("Ngày theo điều kiện tìm kiếm đã chọn; nếu chưa chỉnh thì dùng lịch chuyến đi.", fontSize = 11.sp, color = GrayText, modifier = Modifier.padding(top = 8.dp))
+                state.criteria?.childrenAges?.takeIf { it.isNotEmpty() }?.let { Text("Tuổi trẻ em: ${it.joinToString()}", fontSize = 11.sp) }
                 FormSectionTitle("SỐ KHÁCH VÀ PHÒNG")
                 StayCounterRow(Icons.Default.Group, "Khách", guests, { if (guests > 1) guests-- }, { guests = (guests + 1).coerceAtMost(32) })
                 StayCounterRow(Icons.Default.MeetingRoom, "Phòng", rooms, { if (rooms > 1) rooms-- }, { rooms = (rooms + 1).coerceAtMost(8) })
@@ -328,6 +343,8 @@ fun SaveStayScreen(
 private fun FormSectionTitle(text: String) {
     Text(text, color = GrayText, fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.padding(top = 18.dp, bottom = 8.dp))
 }
+
+private fun stayDateMillis(value: String): Long = java.time.LocalDate.parse(value).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
 
 @Composable
 private fun StayDateCard(label: String, timestamp: Long?, modifier: Modifier) {

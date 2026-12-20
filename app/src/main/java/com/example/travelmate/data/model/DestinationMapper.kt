@@ -21,7 +21,8 @@ fun DestinationEntity.toDomainModel(): Destination {
         longitude = this.longitude,
         promoted = this.isPromoted,
         avgPricePerDay = this.avgPricePerDay,
-        isSavedOffline = this.isSavedOffline
+        isSavedOffline = this.isSavedOffline,
+        province = this.province
     )
 }
 
@@ -44,6 +45,7 @@ fun Destination.toEntity(): DestinationEntity {
         isPromoted = this.promoted,
         avgPricePerDay = this.avgPricePerDay,
         cacheTimestamp = System.currentTimeMillis(),
-        isSavedOffline = this.isSavedOffline
+        isSavedOffline = this.isSavedOffline,
+        province = this.province
     )
 }

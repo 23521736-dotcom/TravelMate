@@ -11,23 +11,27 @@ sealed interface HotelSearchQuery {
         val latitude: Double,
         val longitude: Double,
         val radiusKm: Int = 3,
-        override val limit: Int = 20
+        override val limit: Int = 20,
+        val offset: Int = 0
     ) : HotelSearchQuery {
         init {
             require(latitude in -90.0..90.0 && longitude in -180.0..180.0)
             require(radiusKm in 1..50 && limit in 1..50)
+            require(offset >= 0)
         }
     }
 
     data class City(
         val city: String,
         val countryCode: String,
-        override val limit: Int = 20
+        override val limit: Int = 20,
+        val offset: Int = 0
     ) : HotelSearchQuery {
         init {
             require(city.isNotBlank())
             require(isoCountryCode.matches(countryCode))
             require(limit in 1..50)
+            require(offset >= 0)
         }
     }
 }
@@ -41,8 +45,25 @@ data class HotelSummary(
     val reviewCount: Int? = null,
     val imageUrl: String? = null,
     val latitude: Double? = null,
-    val longitude: Double? = null
+    val longitude: Double? = null,
+    val starRating: Double? = null,
+    val amenities: List<String> = emptyList()
 )
+
+data class HotelSearchPage(val items: List<HotelSummary>, val nextOffset: Int, val hasMore: Boolean)
+
+data class StaySearchCriteria(val checkIn: String, val checkOut: String, val rooms: Int = 1,
+    val adultsPerRoom: Int = 2, val childrenAges: List<Int> = emptyList(), val currency: String = "VND") {
+    fun rateSearch(ids: List<String>): HotelRateSearch {
+        require(java.time.LocalDate.parse(checkIn) >= java.time.LocalDate.now()) { "Ngày nhận phòng phải từ hôm nay trở đi." }
+        require(java.time.LocalDate.parse(checkOut) > java.time.LocalDate.parse(checkIn)) { "Ngày trả phòng phải sau ngày nhận phòng." }
+        require(rooms in 1..8 && adultsPerRoom in 1..8)
+        require(rooms * adultsPerRoom + childrenAges.size <= 32) { "Chuyến đi hỗ trợ tối đa 32 khách cho một chỗ ở." }
+        require(childrenAges.size <= 8 && childrenAges.all { it in 0..17 }) { "Tuổi trẻ em phải từ 0 đến 17." }
+        require(rooms == 1 || childrenAges.isEmpty()) { "Có trẻ em: chọn một phòng để tránh tự phân bổ sai khách." }
+        return HotelRateSearch(ids, checkIn, checkOut, currency, "VN", List(rooms) { HotelOccupancy(adultsPerRoom, childrenAges) })
+    }
+}
 
 data class HotelDetails(
     val hotel: HotelSummary,

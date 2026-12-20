@@ -69,6 +69,9 @@ fun TripDetailScreen(
     onAddExpenseClick: () -> Unit,
     onFindStayClick: () -> Unit,
     onDeleteTripSuccess: () -> Unit,
+    initialTab: Int = 0,
+    initialDay: Int = 0,
+    initialMap: Boolean = false,
     viewModel: TripDetailViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -76,6 +79,8 @@ fun TripDetailScreen(
     val stayState by stayViewModel.uiState.collectAsState()
     val trip = uiState.trip
     val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(uiState.error) { uiState.error?.let { snackbarHostState.showSnackbar(it) } }
 
     // Permission check (Observing state reactively)
     val canEdit = remember(uiState.currentUserMember) {
@@ -101,7 +106,9 @@ fun TripDetailScreen(
     }
 
     var showDeleteDialog by remember { mutableStateOf(false) }
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by androidx.compose.runtime.saveable.rememberSaveable(tripId) { mutableIntStateOf(initialTab.coerceIn(0, 4)) }
+    var pendingMap by androidx.compose.runtime.saveable.rememberSaveable(tripId) { mutableStateOf(initialMap) }
+    val tabStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val tabs = listOf("Tổng quan", "Lịch trình", "Lưu trú", "Chi tiêu", "Ảnh")
 
     // State to trigger Add/Edit Activity dialog
@@ -125,6 +132,7 @@ fun TripDetailScreen(
     if (showActivityDialog) {
         val currentDayActivities = trip?.itinerary?.getOrNull(selectedDayIndexForActivity)?.activities ?: emptyList()
         ActivityDialog(
+            tripContext = trip,
             dayInfo = trip?.itinerary?.getOrNull(selectedDayIndexForActivity)?.let { "Day ${it.dayNumber}" } ?: "",
             activity = editingActivity,
             existingActivities = currentDayActivities,
@@ -142,7 +150,8 @@ fun TripDetailScreen(
     }
 
     Scaffold(
-        modifier = Modifier.fillMaxSize()
+        modifier = Modifier.fillMaxSize(),
+        snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { paddingValues ->
         Column(
             modifier = Modifier
@@ -282,73 +291,87 @@ fun TripDetailScreen(
             Box(modifier = Modifier.fillMaxSize()) {
                 if (uiState.isLoading && trip == null) {
                     CircularProgressIndicator(modifier = Modifier.align(Alignment.Center), color = BluePrimary)
+                } else if (trip == null && uiState.error != null) {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(uiState.error.orEmpty(), textAlign = TextAlign.Center)
+                        Button(onClick = { viewModel.getTrip(tripId, forceRefresh = true) }) { Text("Thử lại") }
+                    }
                 } else {
-                    when (selectedTab) {
-                        0 -> OverviewTab(
-                            trip = trip,
-                            totalSpent = uiState.totalSpent,
-                            expenses = uiState.expenses,
-                            members = uiState.members,
-                            currentUserMember = uiState.currentUserMember,
-                            canEdit = canEdit,
-                            onAddExpense = { selectedTab = 3 },
-                            onFindStay = onFindStayClick,
-                            stays = stayState.stays,
-                            onAddActivity = { 
-                                selectedDayIndexForActivity = 0
-                                showActivityDialog = true
-                            }
-                        )
-                        1 -> {
-                            ItineraryTab(
-                                itinerary = trip?.itinerary ?: emptyList(),
+                    tabStates.SaveableStateProvider(selectedTab) {
+                        when (selectedTab) {
+                            0 -> OverviewTab(
+                                trip = trip,
+                                totalSpent = uiState.totalSpent,
+                                expenses = uiState.expenses,
+                                members = uiState.members,
+                                currentUserMember = uiState.currentUserMember,
                                 canEdit = canEdit,
-                                onAddActivityClick = { dayIndex ->
-                                    selectedDayIndexForActivity = dayIndex
-                                    editingActivity = null
+                                onAddExpense = { selectedTab = 3 },
+                                onFindStay = onFindStayClick,
+                                stays = stayState.stays,
+                                onAddActivity = {
+                                    selectedDayIndexForActivity = 0
                                     showActivityDialog = true
+                                }
+                            )
+                            1 -> {
+                                ItineraryTab(
+                                    itinerary = trip?.itinerary ?: emptyList(),
+                                    initialDay = initialDay,
+                                    initialMap = pendingMap,
+                                    onInitialMapConsumed = { pendingMap = false },
+                                    canEdit = canEdit,
+                                    onAddActivityClick = { dayIndex ->
+                                        selectedDayIndexForActivity = dayIndex
+                                        editingActivity = null
+                                        showActivityDialog = true
+                                    },
+                                    onEditActivityClick = { dayIndex, activity ->
+                                        selectedDayIndexForActivity = dayIndex
+                                        editingActivity = activity
+                                        showActivityDialog = true
+                                    },
+                                    onToggleDone = { day, id -> viewModel.toggleActivityDone(day, id) },
+                                    onDeleteActivity = { day, id -> viewModel.deleteActivity(day, id) },
+                                    trip = trip
+                                )
+                            }
+                            2 -> StayTab(
+                                stays = stayState.stays,
+                                isLoading = stayState.isLoading,
+                                error = stayState.error,
+                                onFindPlaceClick = onFindStayClick,
+                                onRefresh = { stayViewModel.observe(tripId) },
+                                onRemoveStay = { stay -> stayViewModel.delete(tripId, stay.id) }
+                            )
+                            3 -> ExpensesTabContentHighFidelity(
+                                trip = trip,
+                                totalSpent = uiState.totalSpent,
+                                expenses = uiState.expenses,
+                                canEdit = canEdit,
+                                onAddClick = { onAddExpenseClick() },
+                                onDeleteExpense = { id -> viewModel.deleteExpense(id) }
+                            )
+                            4 -> PhotosTab(
+                                urls = trip?.galleryUrls ?: emptyList(),
+                                canEdit = canEdit,
+                                isUploading = uiState.isUploadingGallery,
+                                uploadCompleted = uiState.galleryUploadCompleted,
+                                uploadTotal = uiState.galleryUploadTotal,
+                                uploadMessage = uiState.galleryUploadMessage,
+                                onAddPhotos = { uris ->
+                                    if (uris.isNotEmpty()) {
+                                        viewModel.addPhotosWithUris(context, uris)
+                                    }
                                 },
-                                onEditActivityClick = { dayIndex, activity ->
-                                    selectedDayIndexForActivity = dayIndex
-                                    editingActivity = activity
-                                    showActivityDialog = true
-                                },
-                                onToggleDone = { day, id -> viewModel.toggleActivityDone(day, id) },
-                                onDeleteActivity = { day, id -> viewModel.deleteActivity(day, id) },
-                                trip = trip
+                                onDeletePhoto = { url -> viewModel.deletePhoto(url) },
+                                onPhotoClick = { url -> selectedImageUrl = url }
                             )
                         }
-                        2 -> StayTab(
-                            stays = stayState.stays,
-                            isLoading = stayState.isLoading,
-                            error = stayState.error,
-                            onFindPlaceClick = onFindStayClick,
-                            onRefresh = { stayViewModel.observe(tripId) },
-                            onRemoveStay = { stay -> stayViewModel.delete(tripId, stay.id) }
-                        )
-                        3 -> ExpensesTabContentHighFidelity(
-                            trip = trip,
-                            totalSpent = uiState.totalSpent,
-                            expenses = uiState.expenses,
-                            canEdit = canEdit,
-                            onAddClick = { onAddExpenseClick() },
-                            onDeleteExpense = { id -> viewModel.deleteExpense(id) }
-                        )
-                        4 -> PhotosTab(
-                            urls = trip?.galleryUrls ?: emptyList(),
-                            canEdit = canEdit,
-                            isUploading = uiState.isUploadingGallery,
-                            uploadCompleted = uiState.galleryUploadCompleted,
-                            uploadTotal = uiState.galleryUploadTotal,
-                            uploadMessage = uiState.galleryUploadMessage,
-                            onAddPhotos = { uris ->
-                                if (uris.isNotEmpty()) {
-                                    viewModel.addPhotosWithUris(context, uris)
-                                }
-                            },
-                            onDeletePhoto = { url -> viewModel.deletePhoto(url) },
-                            onPhotoClick = { url -> selectedImageUrl = url }
-                        )
                     }
                 }
             }
@@ -496,10 +519,21 @@ fun ItineraryTab(
     onEditActivityClick: (Int, TripActivity) -> Unit,
     onToggleDone: (Int, String) -> Unit,
     onDeleteActivity: (Int, String) -> Unit,
-    trip: Trip? = null
+    trip: Trip? = null,
+    initialDay: Int = 0,
+    initialMap: Boolean = false,
+    onInitialMapConsumed: () -> Unit = {}
 ) {
-    var selectedDayIndex by remember { mutableIntStateOf(0) }
+    var selectedDayIndex by androidx.compose.runtime.saveable.rememberSaveable(trip?.id) { mutableIntStateOf(initialDay.coerceAtLeast(0)) }
     var showOptimization by remember { mutableStateOf(false) }
+    var showItineraryMap by androidx.compose.runtime.saveable.rememberSaveable(trip?.id) { mutableStateOf(false) }
+    LaunchedEffect(trip?.id, itinerary.size, initialMap) {
+        if (trip != null) {
+            selectedDayIndex = selectedDayIndex.coerceIn(0, (itinerary.size - 1).coerceAtLeast(0))
+            if (initialMap) { showItineraryMap = true; onInitialMapConsumed() }
+        }
+    }
+    if (showItineraryMap && trip != null) com.example.travelmate.ui.components.ItineraryMapDialog(trip, selectedDayIndex, onDismiss = { showItineraryMap = false })
     val optimizationContext = LocalContext.current
     if (showOptimization && trip != null) com.example.travelmate.ui.components.TripOptimizationDialog(
         trip, selectedDayIndex, onDismiss = { showOptimization = false },
@@ -507,6 +541,7 @@ fun ItineraryTab(
     )
 
     Column(modifier = Modifier.fillMaxSize()) {
+        if (trip != null) TextButton(onClick = { showItineraryMap = true }) { Text("Xem bản đồ lịch trình") }
         if (canEdit && trip != null && itinerary.isNotEmpty()) TextButton(onClick = { showOptimization = true }) { Text("Tối ưu lộ trình ngày đang chọn") }
         if (itinerary.isEmpty()) {
             EmptyStateView(
@@ -949,6 +984,7 @@ fun ExpenseListItem(category: String, title: String, amount: String, icon: Image
 @Composable
 fun ActivityDialog(
     dayInfo: String,
+    tripContext: Trip? = null,
     activity: TripActivity? = null,
     existingActivities: List<TripActivity> = emptyList(),
     canEdit: Boolean = true,
@@ -960,6 +996,26 @@ fun ActivityDialog(
     var location by remember { mutableStateOf(activity?.location ?: "") }
     var note by remember { mutableStateOf(activity?.note ?: "") }
     var selectedType by remember { mutableStateOf(activity?.type ?: "Sightseeing") }
+    val placeViewModel: com.example.travelmate.ui.viewmodel.ActivityPlaceViewModel = hiltViewModel()
+    val placeState by placeViewModel.uiState.collectAsState()
+    var showPlacePicker by remember { mutableStateOf(false) }
+    LaunchedEffect(tripContext?.id, activity?.id) {
+        tripContext?.let { value ->
+            val index = existingActivities.indexOfFirst { it.id == activity?.id }
+            val preceding = if (activity == null) existingActivities.lastOrNull() else existingActivities.getOrNull(index - 1)
+            placeViewModel.open(value, activity, preceding)
+        }
+    }
+    DisposableEffect(Unit) { onDispose { placeViewModel.close() } }
+    LaunchedEffect(time) {
+        val minutes = parseTime(time)
+        val preceding = existingActivities.filter { it.id != activity?.id && parseTime(it.time) in 0 until minutes }
+            .maxByOrNull { parseTime(it.time) }
+        placeViewModel.usePreceding(preceding)
+    }
+    LaunchedEffect(placeState.selected) { placeState.selected?.let { location = it.location } }
+    if (showPlacePicker) com.example.travelmate.ui.components.ActivityPlacePicker(placeViewModel, selectedType) { showPlacePicker = false }
+
     var currentImageUrl by remember { mutableStateOf(activity?.imageUrl) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     
@@ -1054,7 +1110,10 @@ fun ActivityDialog(
                 Spacer(modifier = Modifier.height(24.dp))
                 DialogTextField(label = "THỜI GIAN (HH:mm SA/CH)", value = time, onValueChange = { if (canEdit) { time = it; errorMessage = null } }, icon = Icons.Default.AccessTime)
                 DialogTextField(label = "TÊN HOẠT ĐỘNG *", value = title, onValueChange = { if (canEdit) title = it }, placeholder = "vd: Tham quan Vịnh Hạ Long")
-                DialogTextField(label = "ĐỊA ĐIỂM", value = location, onValueChange = { if (canEdit) location = it }, placeholder = "vd: Vịnh Hạ Long")
+                DialogTextField(label = "ĐỊA ĐIỂM", value = location, onValueChange = { if (canEdit) { location = it; placeViewModel.clearSelection() } }, placeholder = "vd: Vịnh Hạ Long")
+                if (canEdit) TextButton(onClick = { showPlacePicker = true }) { Text("Chọn địa điểm • " + (placeState.area?.province ?: "Xác định khu vực")) }
+                placeState.selected?.let { Text("Đã gắn vị trí: ${it.name}", style = MaterialTheme.typography.bodySmall) }
+                if (placeState.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 DialogTextField(label = "GHI CHÚ", value = note, onValueChange = { if (canEdit) note = it }, placeholder = "Ghi chú thêm...")
 
                 if (errorMessage != null) {
@@ -1086,11 +1145,17 @@ fun ActivityDialog(
                                 location = location,
                                 type = selectedType,
                                 note = note,
-                                imageUrl = currentImageUrl
+                                imageUrl = currentImageUrl,
+                                placeId = placeState.selected?.id,
+                                placeName = placeState.selected?.name,
+                                province = placeState.selected?.province,
+                                latitude = placeState.selected?.latitude,
+                                longitude = placeState.selected?.longitude
                             )
                             onConfirm(newActivity, imageBytes)
                         },
                         modifier = Modifier.fillMaxWidth().height(56.dp),
+                        enabled = !placeState.busy,
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF388E3C)),
                         shape = RoundedCornerShape(16.dp)
                     ) {

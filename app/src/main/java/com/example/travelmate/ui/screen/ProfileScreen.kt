@@ -31,7 +31,8 @@ import com.example.travelmate.domain.model.Category
 import com.example.travelmate.domain.model.User
 import com.example.travelmate.ui.theme.*
 import com.example.travelmate.ui.viewmodel.AuthViewModel
-import com.example.travelmate.ui.viewmodel.HomeViewModel
+import com.example.travelmate.ui.viewmodel.ProfileStatsViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
 fun ProfileScreen(
@@ -41,10 +42,11 @@ fun ProfileScreen(
     onSettingsClick: () -> Unit,
     onLogoutClick: () -> Unit,
     viewModel: AuthViewModel = hiltViewModel(),
-    homeViewModel: HomeViewModel = hiltViewModel()
+    statsViewModel: ProfileStatsViewModel = hiltViewModel(),
+    onTripsClick: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsState()
-    val homeUiState by homeViewModel.uiState.collectAsState()
+    val homeUiState by statsViewModel.uiState.collectAsStateWithLifecycle()
     val user = uiState.user
 
     var showChangePasswordDialog by remember { mutableStateOf(false) }
@@ -190,15 +192,24 @@ fun ProfileScreen(
                         .padding(vertical = 16.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    StatItem(number = homeUiState.totalTrips.toString(), label = "Trips")
-                    StatItem(number = homeUiState.upcomingTrips.toString(), label = "Upcoming")
-                    StatItem(number = String.format(java.util.Locale.US, "%.1fM", homeUiState.totalSpent / 1000000), label = "Spent")
+                    StatItem(number = homeUiState.totalTrips?.toString() ?: "—", label = "Chuyến đi")
+                    StatItem(number = homeUiState.upcomingTrips?.toString() ?: "—", label = "Sắp đi")
                     StatItem(
-                        number = homeUiState.totalReviews.toString(), 
-                        label = "Reviews",
+                        number = homeUiState.totalReviews?.toString() ?: "—",
+                        label = "Đánh giá",
                         modifier = Modifier.clickable { onMyReviewsClick() }
                     )
                 }
+                val spending = homeUiState.spent
+                Text(
+                    text = if (spending == null) { if (homeUiState.hasError) "Chưa tải được chi tiêu" else "Đang tải chi tiêu…" } else if (spending.isEmpty()) "Chưa ghi nhận chi tiêu" else
+                        "Đã chi: " + spending.entries.joinToString(" · ") { (currency, amount) ->
+                            "${java.text.NumberFormat.getNumberInstance(java.util.Locale.forLanguageTag("vi-VN")).format(amount)} $currency"
+                        },
+                    color = Color.White, fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp), textAlign = TextAlign.Center
+                )
+                if (homeUiState.hasError) Text("Chưa tải đủ thống kê. Vào lại Hồ sơ để thử lại.", color = Color.White, fontSize = 12.sp)
             }
         }
 
@@ -223,14 +234,16 @@ fun ProfileScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(text = "Chuyến đi gần đây", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                TextButton(onClick = { }) {
+                TextButton(onClick = onTripsClick) {
                     Text(text = "Xem tất cả", fontSize = 12.sp, color = BluePrimary, fontWeight = FontWeight.Bold)
                 }
             }
             
             Spacer(modifier = Modifier.height(8.dp))
             
-            if (homeUiState.totalTrips == 0) {
+            if (homeUiState.totalTrips == null) {
+                Text(text = if (homeUiState.hasError) "Chưa tải được danh sách chuyến đi" else "Đang tải chuyến đi…", color = GrayText)
+            } else if (homeUiState.totalTrips == 0) {
                 Text(text = "Chưa có chuyến đi nào", color = GrayText, fontSize = 14.sp, modifier = Modifier.padding(vertical = 8.dp))
             } else {
                 Text(text = "Bạn có ${homeUiState.totalTrips} chuyến đi trong danh sách.", color = GrayText, fontSize = 14.sp)

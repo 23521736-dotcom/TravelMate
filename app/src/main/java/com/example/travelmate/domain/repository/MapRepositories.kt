@@ -15,6 +15,7 @@ interface MapPlaceRepository {
     suspend fun locate(id: String): Destination
     suspend fun forward(address: String): List<Destination>
     suspend fun reverse(point: GeoPoint): List<Destination>
+    suspend fun searchInArea(query: String, area: PlaceSearchArea, origin: GeoPoint): List<PlaceSuggestion>
 }
 
 interface RoutingRepository {

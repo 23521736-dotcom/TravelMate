@@ -5,8 +5,17 @@ import com.example.travelmate.domain.model.HotelRateQuote
 import com.example.travelmate.domain.model.HotelReview
 import com.example.travelmate.domain.model.HotelSummary
 
-internal fun Map<String, Any?>.toHotelSummaries(): List<HotelSummary> =
-    responseItems().mapNotNull { it.toHotelSummary() }
+internal fun Map<String, Any?>.toHotelSummaries(): List<HotelSummary> {
+    val rows = responseItems()
+    val hotels = rows.mapNotNull { it.toHotelSummary() }
+    if (rows.isNotEmpty() && hotels.isEmpty()) throw com.example.travelmate.domain.model.HotelServiceException(com.example.travelmate.domain.model.HotelFailure.INVALID_RESPONSE)
+    return hotels
+}
+
+internal fun Map<String, Any?>.toHotelPage(offset: Int, limit: Int): com.example.travelmate.domain.model.HotelSearchPage {
+    val rawCount = responseItems().size
+    return com.example.travelmate.domain.model.HotelSearchPage(toHotelSummaries(), offset + rawCount, rawCount >= limit)
+}
 
 internal fun Map<String, Any?>.toHotelDetails(requestedId: String): HotelDetails {
     val payload = (this["data"].asStringMap().takeIf { it.isNotEmpty() }
@@ -19,7 +28,7 @@ internal fun Map<String, Any?>.toHotelDetails(requestedId: String): HotelDetails
         description = payload.string("description", "hotelDescription"),
         phone = payload.string("phone", "phoneNumber"),
         website = payload.string("website", "websiteUrl"),
-        amenities = payload.stringList("amenities", "facilities"),
+        amenities = payload.stringList("amenities", "facilities", "hotelFacilities"),
         imageUrls = payload.imageUrls()
     )
 }
@@ -41,25 +50,28 @@ internal fun Map<String, Any?>.toHotelRateQuotes(): List<HotelRateQuote> = respo
     val hotelId = hotel.string("hotelId", "id") ?: return@flatMap emptyList()
     hotel.findRateOffers().mapNotNull { rate ->
         val offerId = rate.string("offerId") ?: return@mapNotNull null
-        val retailRate = rate["retailRate"].asStringMap()
-        val total = retailRate["total"].asMapList().firstOrNull()
-        val cancellation = rate["cancellationPolicies"].asStringMap()
-        val cancellationDeadline = cancellation["cancelPolicyInfos"].asMapList()
-            .firstOrNull()?.string("cancelTime")
-        val refundableTag = cancellation.string("refundableTag")
+        val children = rate["rates"].asMapList().ifEmpty { listOf(rate) }
+        val totals = children.map { child ->
+            val retail = child["retailRate"].asStringMap()
+            retail["total"].asMapList().firstOrNull() ?: retail["total"].asStringMap().takeIf { it.isNotEmpty() }
+        }
+        val currencies = totals.mapNotNull { it?.string("currency") }.distinct()
+        val amounts = totals.mapNotNull { it?.number("amount")?.takeIf { amount -> amount.isFinite() && amount >= 0 } }
+        val offerTotal = rate["offerRetailRate"].asStringMap()
+        val offerAmount = offerTotal.number("amount")?.takeIf { it.isFinite() && it >= 0 }
+        val offerCurrency = offerTotal.string("currency")
+        val cancellation = children.first()["cancellationPolicies"].asStringMap()
+        val policy = cancellation["cancelPolicyInfos"].asMapList().firstOrNull()
+        val cancellationDeadline = policy?.string("cancelTime")?.let { time -> listOfNotNull(time, policy.string("timezone")).joinToString(" ") }
         HotelRateQuote(
             offerId = offerId,
             hotelId = hotelId,
-            currency = total?.string("currency") ?: retailRate.string("currency") ?: rate.string("currency"),
-            totalPrice = total?.number("amount") ?: retailRate.number("amount") ?: rate.number("price"),
-            roomName = rate.string("roomName", "name"),
-            boardType = rate.string("boardType"),
-            refundable = rate["refundable"] as? Boolean ?: when (refundableTag) {
-                "RFN" -> true
-                "NRFN" -> false
-                else -> null
-            },
-            cancellationDeadline = cancellationDeadline
+            currency = if (offerAmount != null && offerCurrency != null) offerCurrency else currencies.singleOrNull(),
+            totalPrice = if (offerAmount != null && offerCurrency != null) offerAmount else if (amounts.size == children.size && currencies.size == 1) amounts.sum() else null,
+            roomName = children.mapNotNull { it.string("roomName", "name") }.joinToString(" + ").ifBlank { null },
+            boardType = children.mapNotNull { it.string("boardType") }.distinct().joinToString(" / ").ifBlank { null },
+            refundable = children.map { child -> child["refundable"] as? Boolean ?: when (child["cancellationPolicies"].asStringMap().string("refundableTag")) { "RFN" -> true; "NRFN" -> false; else -> null } }.let { flags -> when { flags.any { it == false } -> false; flags.all { it == true } -> true; else -> null } },
+            cancellationDeadline = cancellationDeadline.takeIf { children.size == 1 }
         )
     }
 }
@@ -72,8 +84,15 @@ private fun Map<String, Any?>.toHotelSummary(fallbackId: String? = null): HotelS
         id = id,
         name = name,
         address = string("address", "addressLine1") ?: location.string("address", "addressLine1") ?: "",
-        type = string("type", "hotelType", "typeName", "hotelTypeId"),
-        rating = number("rating", "reviewScore", "starRating", "stars"),
+        type = string("type", "hotelType", "typeName")?.takeUnless { it.all(Char::isDigit) }
+            ?: when ((number("hotelTypeId") ?: string("hotelTypeId")?.toDoubleOrNull())?.toInt()) {
+                201 -> "Apartment"; 203 -> "Hostel"; 204 -> "Hotel"; 206 -> "Resort"; 208 -> "Bed and breakfast"
+                213 -> "Villa"; 216 -> "Guest house"; 219 -> "Aparthotel"; 220 -> "Holiday home"; 222 -> "Homestay"
+                else -> null
+            },
+        rating = number("rating", "reviewScore")?.takeIf { it.isFinite() && it in 0.0..10.0 },
+        starRating = number("starRating", "stars")?.takeIf { it.isFinite() && it in 1.0..5.0 },
+        amenities = stringList("amenities", "facilities", "hotelFacilities"),
         reviewCount = number("reviewCount", "reviewsCount")?.toInt(),
         imageUrl = imageUrls().firstOrNull(),
         latitude = number("latitude") ?: location.number("latitude", "lat"),
@@ -81,8 +100,12 @@ private fun Map<String, Any?>.toHotelSummary(fallbackId: String? = null): HotelS
     )
 }
 
-private fun Map<String, Any?>.responseItems(): List<Map<String, Any?>> =
-    this["data"].asMapList().ifEmpty { this["hotels"].asMapList() }
+private fun Map<String, Any?>.responseItems(): List<Map<String, Any?>> {
+    if (this["error"] != null) throw com.example.travelmate.domain.model.HotelServiceException(com.example.travelmate.domain.model.HotelFailure.PROVIDER)
+    val list = (this["data"] ?: this["hotels"]) as? List<*>
+        ?: throw com.example.travelmate.domain.model.HotelServiceException(com.example.travelmate.domain.model.HotelFailure.INVALID_RESPONSE)
+    return list.map { value -> value.asStringMap().also { if (it.isEmpty()) throw com.example.travelmate.domain.model.HotelServiceException(com.example.travelmate.domain.model.HotelFailure.INVALID_RESPONSE) } }
+}
 
 private fun Map<String, Any?>.findRateOffers(): List<Map<String, Any?>> {
     val offers = mutableListOf<Map<String, Any?>>()
@@ -102,7 +125,7 @@ private fun Map<String, Any?>.findRateOffers(): List<Map<String, Any?>> {
 private fun Map<String, Any?>.imageUrls(): List<String> =
     stringList("images", "imageUrls").ifEmpty {
         this["images"].asMapList().mapNotNull { it.string("url", "imageUrl", "src") }
-    }.ifEmpty {
+    }.ifEmpty { this["hotelImages"].asMapList().mapNotNull { it.string("urlHd", "url", "imageUrl") } }.ifEmpty {
         listOfNotNull(string("image", "imageUrl", "mainImage", "main_photo", "thumbnail"))
     }
 

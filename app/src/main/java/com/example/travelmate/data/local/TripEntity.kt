@@ -32,5 +32,8 @@ data class TripEntity(
     val createdAt: Long,
     
     // Offline Sync flags
-    val syncStatus: SyncStatus = SyncStatus.SYNCED
+    val syncStatus: SyncStatus = SyncStatus.SYNCED,
+    @ColumnInfo(defaultValue = "''") val destinationProvince: String = "",
+    val destinationLatitude: Double? = null,
+    val destinationLongitude: Double? = null
 )

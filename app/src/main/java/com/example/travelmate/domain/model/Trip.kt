@@ -12,6 +12,9 @@ data class Trip(
     @get:PropertyName("name") @set:PropertyName("name") var name: String = "",
     @get:PropertyName("destination") @set:PropertyName("destination") var destination: String = "",
     @get:PropertyName("destinationId") @set:PropertyName("destinationId") var destinationId: String = "",
+    var destinationProvince: String = "",
+    var destinationLatitude: Double? = null,
+    var destinationLongitude: Double? = null,
     @get:PropertyName("description") @set:PropertyName("description") var description: String = "",
     @get:PropertyName("startDate") @set:PropertyName("startDate") var startDate: Long = 0,
     @get:PropertyName("endDate") @set:PropertyName("endDate") var endDate: Long = 0,
@@ -38,12 +41,7 @@ data class Trip(
         const val VISIBILITY_PUBLIC = "public"
 
         fun getTripStatus(startDate: Long, endDate: Long): String {
-            val now = System.currentTimeMillis()
-            return when {
-                now < startDate -> STATUS_UPCOMING
-                now in startDate..endDate -> STATUS_ONGOING
-                else -> STATUS_COMPLETED
-            }
+            return calendarTripStatus(startDate, endDate) ?: "unknown"
         }
     }
 
@@ -70,7 +68,10 @@ data class TripActivity(
     @SerialName("isDone") @get:PropertyName("isDone") @set:PropertyName("isDone") var done: Boolean = false,
     @get:PropertyName("linkedExpenseId") @set:PropertyName("linkedExpenseId") var linkedExpenseId: String? = null,
     @get:PropertyName("latitude") @set:PropertyName("latitude") var latitude: Double? = null,
-    @get:PropertyName("longitude") @set:PropertyName("longitude") var longitude: Double? = null
+    @get:PropertyName("longitude") @set:PropertyName("longitude") var longitude: Double? = null,
+    var placeId: String? = null,
+    var placeName: String? = null,
+    var province: String? = null
 ) {
     @get:com.google.firebase.firestore.Exclude
     val isDone: Boolean get() = done

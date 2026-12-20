@@ -1,6 +1,7 @@
 package com.example.travelmate.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
+import android.util.Log
 import androidx.lifecycle.viewModelScope
 import com.example.travelmate.data.local.PreferenceDataStore
 import com.example.travelmate.domain.model.User
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -34,12 +36,18 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch {
             // Chỉ bắt đầu lắng nghe Realtime khi UID thay đổi (đăng nhập mới)
             authRepository.observeUser()
+                .catch { error -> Log.w("MainViewModel", "Unable to observe cached account", error) }
                 .distinctUntilChanged { old, new -> old?.uid == new?.uid }
                 .collectLatest { localUser ->
                     if (localUser != null) {
-                        authRepository.listenToUserRealtime(localUser.uid).collectLatest { updatedUser ->
-                            _currentUser.value = updatedUser
-                        }
+                        _currentUser.value = localUser
+                        authRepository.listenToUserRealtime(localUser.uid)
+                            .catch { error ->
+                                Log.w("MainViewModel", "Realtime profile unavailable; retaining the last known account", error)
+                            }
+                            .collectLatest { updatedUser ->
+                                _currentUser.value = updatedUser
+                            }
                     } else {
                         _currentUser.value = null
                     }

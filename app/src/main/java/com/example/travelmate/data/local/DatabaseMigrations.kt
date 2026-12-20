@@ -4,6 +4,15 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 object DatabaseMigrations {
+    val MIGRATION_6_7 = object : Migration(6, 7) {
+        override fun migrate(database: SupportSQLiteDatabase) {
+            database.execSQL("ALTER TABLE trips ADD COLUMN destinationProvince TEXT NOT NULL DEFAULT ''")
+            database.execSQL("ALTER TABLE trips ADD COLUMN destinationLatitude REAL")
+            database.execSQL("ALTER TABLE trips ADD COLUMN destinationLongitude REAL")
+            database.execSQL("ALTER TABLE destinations ADD COLUMN province TEXT NOT NULL DEFAULT ''")
+        }
+    }
+
 
     /** Version 2 contained only the destination cache. */
     val MIGRATION_2_3 = object : Migration(2, 3) {

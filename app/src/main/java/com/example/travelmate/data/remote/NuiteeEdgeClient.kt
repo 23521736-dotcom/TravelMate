@@ -34,19 +34,22 @@ class NuiteeEdgeClient @Inject constructor(
         latitude: Double,
         longitude: Double,
         radiusKm: Int,
-        limit: Int = 20
+        limit: Int = 20,
+        offset: Int = 0
     ): Map<String, Any?> = call("searchHotels") {
         put("latitude", latitude)
         put("longitude", longitude)
         put("radiusKm", radiusKm)
         put("limit", limit)
+        put("offset", offset)
     }
 
-    suspend fun searchHotelsByCity(city: String, countryCode: String, limit: Int = 20): Map<String, Any?> =
+    suspend fun searchHotelsByCity(city: String, countryCode: String, limit: Int = 20, offset: Int = 0): Map<String, Any?> =
         call("searchHotels") {
             put("city", city.trim())
             put("countryCode", countryCode.uppercase())
             put("limit", limit)
+            put("offset", offset)
         }
 
     suspend fun hotelDetail(hotelId: String): Map<String, Any?> = call("getHotelDetail") {
@@ -76,23 +79,22 @@ class NuiteeEdgeClient @Inject constructor(
     }
 
     private suspend fun call(action: String, buildParams: JsonObjectBuilder.() -> Unit): Map<String, Any?> {
-        check(supabaseKey.isNotBlank()) { "Thiếu SUPABASE_KEY trong local.properties để gọi Edge Function." }
-        val response = api.invoke(
+        if (supabaseKey.isBlank()) throw com.example.travelmate.domain.model.HotelServiceException(com.example.travelmate.domain.model.HotelFailure.CONFIGURATION)
+        val response = try { api.invoke(
             publishableKey = supabaseKey,
             request = buildJsonObject {
                 put("action", action)
                 put("params", buildJsonObject(buildParams))
             }
-        )
+        ) } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (error: java.io.IOException) { throw com.example.travelmate.domain.model.HotelServiceException(com.example.travelmate.domain.model.HotelFailure.NETWORK, cause = error) }
+        catch (error: kotlinx.serialization.SerializationException) { throw com.example.travelmate.domain.model.HotelServiceException(com.example.travelmate.domain.model.HotelFailure.INVALID_RESPONSE, cause = error) }
         val body = response.body()
         if (!response.isSuccessful) {
-            val providerMessage = body?.messageAt("error", "message")
-                ?: body?.messageAt("message")
-                ?: response.errorBody()?.string()?.take(300)
-            if (response.code() == 404) {
-                throw IllegalStateException("Chưa deploy Supabase Edge Function 'nuitee-gateway'.")
-            }
-            throw IllegalStateException(providerMessage ?: "Nuitee gateway trả lỗi HTTP ${response.code()}.")
+            val error = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(response.errorBody()?.string().orEmpty()) as? JsonObject }.getOrNull()
+            val code = error?.messageAt("error", "code") ?: error?.messageAt("code")
+            val reason = hotelFailureFor(response.code(), code)
+            throw com.example.travelmate.domain.model.HotelServiceException(reason, error?.messageAt("error", "requestId"))
         }
         return body?.toAnyMap() ?: error("Nuitee gateway trả về dữ liệu rỗng.")
     }
@@ -111,4 +113,12 @@ class NuiteeEdgeClient @Inject constructor(
         is JsonArray -> map { element -> element.toAny() }
         is JsonPrimitive -> booleanOrNull ?: longOrNull ?: doubleOrNull ?: content
     }
+}
+
+internal fun hotelFailureFor(status: Int, code: String?): com.example.travelmate.domain.model.HotelFailure = when {
+    code == "NOT_FOUND" || code == "CONFIGURATION" -> com.example.travelmate.domain.model.HotelFailure.CONFIGURATION
+    status == 401 || status == 403 || code == "UPSTREAM_AUTH" -> com.example.travelmate.domain.model.HotelFailure.AUTHORIZATION
+    status == 429 || code == "RATE_LIMIT" -> com.example.travelmate.domain.model.HotelFailure.LIMIT
+    code == "INVALID_RESPONSE" -> com.example.travelmate.domain.model.HotelFailure.INVALID_RESPONSE
+    else -> com.example.travelmate.domain.model.HotelFailure.PROVIDER
 }

@@ -23,7 +23,8 @@ data class Destination(
     @PropertyName("longitude") var longitude: Double = 0.0,
     @SerialName("isPromoted") @get:PropertyName("isPromoted") @set:PropertyName("isPromoted") var promoted: Boolean = false,
     @PropertyName("avgPricePerDay") var avgPricePerDay: Double = 0.0,
-    @get:Exclude @set:Exclude var isSavedOffline: Boolean = false
+    @get:Exclude @set:Exclude var isSavedOffline: Boolean = false,
+    var province: String = ""
 ) {
     @get:Exclude
     val isUnesco: Boolean get() = unesco

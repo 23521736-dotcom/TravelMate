@@ -27,7 +27,9 @@ fun NavGraph(
     val authUiState by authViewModel.uiState.collectAsState()
 
     // Automatic Session Navigation Listener
-    LaunchedEffect(authUiState.isCheckingSession, authUiState.user, authUiState.isAwaitingEmailVerification) {
+    LaunchedEffect(authUiState.isCheckingSession, authUiState.user?.uid,
+        authUiState.user?.displayName.isNullOrEmpty(), authUiState.user?.interests.isNullOrEmpty(),
+        authUiState.isAwaitingEmailVerification) {
         if (!authUiState.isCheckingSession) {
             val user = authUiState.user
             val targetRoute = when {
@@ -133,6 +135,8 @@ fun NavGraph(
                         }
                     },
                     onPlanTripClick = { navController.navigate(Screen.PlanTrip.route) },
+                    onTripSectionClick = { id, tab, day, map -> navController.navigate(Screen.TripDetail.createRoute(id, tab, day, map)) },
+                    onTripExpenseClick = { id -> navController.navigate(Screen.AddExpense.createRoute(id)) },
                     onTripClick = { id -> 
                         navController.navigate(Screen.TripDetail.createRoute(id))
                     },
@@ -211,11 +215,19 @@ fun NavGraph(
             }
             composable(
                 route = Screen.TripDetail.route,
-                arguments = listOf(navArgument("tripId") { type = NavType.StringType })
+                arguments = listOf(
+                    navArgument("tripId") { type = NavType.StringType },
+                    navArgument("tab") { type = NavType.IntType; defaultValue = 0 },
+                    navArgument("day") { type = NavType.IntType; defaultValue = 0 },
+                    navArgument("map") { type = NavType.BoolType; defaultValue = false }
+                )
             ) { backStackEntry ->
                 val tripId = backStackEntry.arguments?.getString("tripId") ?: ""
                 TripDetailScreen(
                     tripId = tripId,
+                    initialTab = backStackEntry.arguments?.getInt("tab") ?: 0,
+                    initialDay = backStackEntry.arguments?.getInt("day") ?: 0,
+                    initialMap = backStackEntry.arguments?.getBoolean("map") ?: false,
                     onBackClick = { navController.popBackStack() },
                     onEditClick = { navController.navigate(Screen.EditTrip.createRoute(tripId)) },
                     onManageMembersClick = { navController.navigate(Screen.ManageMembers.createRoute(tripId)) },
@@ -248,7 +260,7 @@ fun NavGraph(
             composable(route = Screen.SaveStay.route, arguments = listOf(navArgument("tripId") { type = NavType.StringType }, navArgument("placeId") { type = NavType.StringType })) { entry ->
                 val tripId = entry.arguments?.getString("tripId").orEmpty()
                 val hotelId = entry.arguments?.getString("placeId").orEmpty()
-                val tripEntry = remember(tripId) { navController.getBackStackEntry(Screen.TripDetail.createRoute(tripId)) }
+                val tripEntry = remember(tripId) { navController.getBackStackEntry(Screen.TripDetail.route) }
                 val tripStayViewModel: StayViewModel = hiltViewModel(tripEntry)
                 SaveStayScreen(
                     tripId = tripId,
@@ -256,7 +268,7 @@ fun NavGraph(
                     onBackClick = { navController.popBackStack() },
                     onSave = {
                         tripStayViewModel.observe(tripId)
-                        navController.popBackStack(Screen.TripDetail.createRoute(tripId), false)
+                        navController.popBackStack(Screen.TripDetail.route, false)
                     }
                 )
             }

@@ -22,14 +22,14 @@ import javax.inject.Singleton
 @InstallIn(SingletonComponent::class)
 object NetworkModule {
 
-    private const val SUPABASE_URL = "https://rbugosbyvqdhlmxmucuz.supabase.co"
+    private val SUPABASE_URL get() = com.example.travelmate.BuildConfig.SUPABASE_URL
 
     @Provides
     @Singleton
     fun provideSupabaseClient(): SupabaseClient {
         return createSupabaseClient(
             supabaseUrl = SUPABASE_URL,
-            supabaseKey = "sb_publishable_vzFri5feKztHghCs5civhw_w_M0Fa3y"
+            supabaseKey = com.example.travelmate.BuildConfig.SUPABASE_KEY
         ) {
             install(Postgrest)
             install(Storage)
@@ -39,10 +39,12 @@ object NetworkModule {
     @Provides
     @Singleton
     @javax.inject.Named("NuiteeGatewayRetrofit")
-    fun provideNuiteeGatewayRetrofit(okHttpClient: OkHttpClient, json: Json): Retrofit =
+    fun provideNuiteeGatewayRetrofit(json: Json): Retrofit =
         Retrofit.Builder()
             .baseUrl("$SUPABASE_URL/functions/v1/")
-            .client(okHttpClient)
+            .client(OkHttpClient.Builder().connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(25, java.util.concurrent.TimeUnit.SECONDS).callTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                .retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build())
             .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
             .build()
 

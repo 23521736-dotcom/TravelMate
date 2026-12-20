@@ -6,6 +6,7 @@ import com.example.travelmate.data.remote.SupabaseService
 import com.example.travelmate.domain.model.Category
 import com.example.travelmate.domain.model.Destination
 import com.example.travelmate.domain.model.User
+import com.example.travelmate.domain.model.validatedSessionUser
 import com.example.travelmate.domain.repository.AuthRepository
 import com.example.travelmate.domain.repository.ReviewRepository
 import com.example.travelmate.domain.repository.TripRepository
@@ -19,6 +20,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.awaitClose
@@ -26,6 +28,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -112,7 +115,12 @@ class AuthRepositoryImpl @Inject constructor(
     override fun getUserProfile(uid: String): Flow<NetworkResult<User>> = flow {
         emit(NetworkResult.Loading)
         try {
+            check(firebaseAuth.currentUser?.uid == uid) { "Bạn cần đăng nhập lại để tải hồ sơ." }
             val snapshot = usersRef.document(uid).get().await()
+            if (firebaseAuth.currentUser?.uid != uid) {
+                emit(NetworkResult.Error("Phiên đăng nhập đã thay đổi. Vui lòng thử lại."))
+                return@flow
+            }
             val user = mapDocumentToUser(snapshot, uid)
             if (user.isBlocked) {
                 firebaseAuth.signOut()
@@ -122,6 +130,8 @@ class AuthRepositoryImpl @Inject constructor(
             }
             preferenceDataStore.saveUser(user)
             emit(NetworkResult.Success(user))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             emit(NetworkResult.Error("Loi dong bo du lieu: ${e.message}"))
         }
@@ -336,15 +346,27 @@ class AuthRepositoryImpl @Inject constructor(
 
     override suspend fun getCurrentUser(): User? {
         return try {
-            withTimeoutOrNull(2000) { preferenceDataStore.currentUser.first() }
+            if (firebaseAuth.currentUser == null) return null
+            validatedSessionUser(
+                withTimeoutOrNull(2000) { preferenceDataStore.currentUser.first() },
+                firebaseAuth.currentUser?.uid
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             null
         }
     }
 
-    override fun observeUser(): Flow<User?> = preferenceDataStore.currentUser
+    override fun observeUser(): Flow<User?> = preferenceDataStore.currentUser.map { cachedUser ->
+        validatedSessionUser(cachedUser, firebaseAuth.currentUser?.uid)
+    }
 
     override fun listenToUserRealtime(uid: String): Flow<User?> = callbackFlow {
+        if (firebaseAuth.currentUser?.uid != uid) {
+            close(IllegalStateException("Bạn cần đăng nhập lại để cập nhật hồ sơ."))
+            return@callbackFlow
+        }
         val registration = usersRef.document(uid).addSnapshotListener { snapshot, error ->
             if (error != null) {
                 close(error)
@@ -352,9 +374,10 @@ class AuthRepositoryImpl @Inject constructor(
             }
 
             val document = snapshot ?: return@addSnapshotListener
+            if (firebaseAuth.currentUser?.uid != uid) return@addSnapshotListener
             val user = mapDocumentToUser(document, uid)
             repositoryScope.launch {
-                preferenceDataStore.saveUser(user)
+                if (firebaseAuth.currentUser?.uid == uid) preferenceDataStore.saveUser(user)
             }
             trySend(user)
         }

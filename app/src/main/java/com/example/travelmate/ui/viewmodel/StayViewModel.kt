@@ -28,14 +28,16 @@ data class StayUiState(
     val isSaving: Boolean = false,
     val isDeleting: Boolean = false,
     val error: String? = null,
-    val saved: Stay? = null
+    val saved: Stay? = null,
+    val criteria: com.example.travelmate.domain.model.StaySearchCriteria? = null
 )
 
 @HiltViewModel
 class StayViewModel @Inject constructor(
     private val stayRepository: StayRepository,
     private val tripRepository: TripRepository,
-    private val hotelRepository: HotelRepository
+    private val hotelRepository: HotelRepository,
+    private val session: HotelSearchSession
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(StayUiState())
     val uiState: StateFlow<StayUiState> = _uiState.asStateFlow()
@@ -75,7 +77,7 @@ class StayViewModel @Inject constructor(
                 }
                 val hotel = (hotelResult as? NetworkResult.Success)?.data
                     ?: error((hotelResult as? NetworkResult.Error)?.message ?: "Không tải được thông tin khách sạn.")
-                _uiState.update { it.copy(trip = trip, hotel = hotel, isLoading = false, error = null) }
+                _uiState.update { it.copy(trip = trip, hotel = hotel, criteria = session.get(tripId), isLoading = false, error = null) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -107,10 +109,13 @@ class StayViewModel @Inject constructor(
             imageUrl = hotel.imageUrl,
             latitude = hotel.latitude,
             longitude = hotel.longitude,
-            checkInAt = trip.startDate,
-            checkOutAt = trip.endDate,
+            checkInAt = _uiState.value.criteria?.checkIn?.let { java.time.LocalDate.parse(it).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli() } ?: trip.startDate,
+            checkOutAt = _uiState.value.criteria?.checkOut?.let { java.time.LocalDate.parse(it).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli() } ?: trip.endDate,
             guests = guests.coerceIn(1, 32),
             rooms = rooms.coerceIn(1, 8),
+            childrenAges = _uiState.value.criteria?.childrenAges.orEmpty(),
+            phone = _uiState.value.hotel?.phone,
+            website = _uiState.value.hotel?.website,
             status = Stay.STATUS_SHORTLIST,
             notes = notes.trim().takeIf(String::isNotEmpty),
             addToItinerary = false,

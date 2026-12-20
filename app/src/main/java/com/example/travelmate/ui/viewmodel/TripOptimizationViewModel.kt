@@ -59,7 +59,9 @@ class TripOptimizationViewModel @Inject constructor(
                 GeoPoint(activity.latitude!!, activity.longitude!!); activity
             } else {
                 require(activity.location.isNotBlank()) { "Hoạt động ${activity.title} chưa có địa chỉ." }
-                val place = places.forward(activity.location).firstOrNull() ?: error("Không tìm thấy ${activity.location}.")
+                val candidates = places.forward(activity.location)
+                require(candidates.size == 1) { "${activity.title}: chưa có vị trí chính xác. Mở chỉnh sửa và chọn địa điểm trước khi tối ưu." }
+                val place = candidates.single()
                 activity.copy(latitude = place.latitude, longitude = place.longitude)
             }
         }
