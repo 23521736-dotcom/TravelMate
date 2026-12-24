@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
@@ -37,11 +38,14 @@ import java.util.*
 fun MyReviewsScreen(
     onBackClick: () -> Unit,
     onDestinationClick: (String) -> Unit,
+    onEditClick: (Review) -> Unit = {},
     viewModel: MyReviewsViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
     var selectedImageUrl by remember { mutableStateOf<String?>(null) }
     var reviewToDelete by remember { mutableStateOf<Review?>(null) }
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(uiState.error) { uiState.error?.let { snackbar.showSnackbar(it) } }
 
     if (reviewToDelete != null) {
         AlertDialog(
@@ -65,6 +69,7 @@ fun MyReviewsScreen(
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             CenterAlignedTopAppBar(
                 title = { Text("Đánh giá của tôi", fontWeight = FontWeight.Bold) },
@@ -73,13 +78,16 @@ fun MyReviewsScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, tint = BluePrimary)
                     }
                 },
-                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = Color.White)
+                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
             )
         }
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+            if (uiState.isLoading && uiState.reviews.isNotEmpty()) LinearProgressIndicator(modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter))
             if (uiState.isLoading && uiState.reviews.isEmpty()) {
                 CircularProgressIndicator(modifier = Modifier.align(Alignment.Center), color = BluePrimary)
+            } else if (uiState.error != null && uiState.reviews.isEmpty()) {
+                Column(Modifier.align(Alignment.Center).padding(24.dp)) { Text(uiState.error.orEmpty()); TextButton(onClick = viewModel::loadMyReviews) { Text("Thử lại") } }
             } else if (uiState.reviews.isEmpty()) {
                 Column(
                     modifier = Modifier.fillMaxSize(),
@@ -101,6 +109,7 @@ fun MyReviewsScreen(
                             review = review,
                             onDestinationClick = { onDestinationClick(review.destinationId) },
                             onDeleteClick = { reviewToDelete = review },
+                            onEditClick = { onEditClick(review) },
                             onImageClick = { selectedImageUrl = it }
                         )
                     }
@@ -119,12 +128,13 @@ fun MyReviewItem(
     review: Review,
     onDestinationClick: () -> Unit,
     onDeleteClick: () -> Unit,
+    onEditClick: () -> Unit = {},
     onImageClick: (String) -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -150,6 +160,7 @@ fun MyReviewItem(
                     val dateStr = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date(review.createdAt))
                     Text(text = dateStr, color = GrayText, fontSize = 12.sp)
                 }
+                IconButton(onClick = onEditClick) { Icon(androidx.compose.material.icons.Icons.Default.Edit, "Sửa đánh giá", tint = BluePrimary) }
                 IconButton(onClick = onDeleteClick) {
                     Icon(Icons.Default.Delete, contentDescription = "Xóa", tint = Color.Red.copy(alpha = 0.7f))
                 }

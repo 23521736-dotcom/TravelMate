@@ -48,15 +48,12 @@ class ChatViewModel @Inject constructor(
 
     private var userDataContext: String = ""
 
-    init {
-        fetchUserDataContext()
-    }
+    private var failedMessage: String? = null
 
-    private fun fetchUserDataContext() {
-        viewModelScope.launch {
+    private suspend fun fetchUserDataContext() {
             try {
                 val user = authRepository.getCurrentUser()
-                val userId = user?.uid ?: return@launch
+                val userId = user?.uid ?: run { userDataContext = "Chưa có phiên đăng nhập hợp lệ."; return }
 
                 // Fetch Trips
                 val tripsResult = withTimeoutOrNull(5000) {
@@ -76,22 +73,24 @@ class ChatViewModel @Inject constructor(
                 }
                 val wishlistDestinations = (destinationsResult as? NetworkResult.Success<List<Destination>>)?.data?.filter { it.id in (user.wishlistIds) } ?: emptyList()
 
-                userDataContext = buildDataContextPrompt(user, trips, expenses, wishlistDestinations)
-            } catch (e: Exception) {
+                userDataContext = buildDataContextPrompt(user, trips, expenses, wishlistDestinations, tripsResult is NetworkResult.Success, expensesResult is NetworkResult.Success) +
+                    (if (tripsResult !is NetworkResult.Success) "\nChưa tải được chuyến đi; không được kết luận tài khoản không có chuyến." else "") +
+                    (if (expensesResult !is NetworkResult.Success) "\nChưa tải được chi tiêu; không được kết luận đã chi 0." else "")
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
                 // Fallback to simpler context if failed
                 val user = authRepository.getCurrentUser()
                 userDataContext = "Dữ liệu người dùng hiện tại: ${user?.fullName ?: "Guest"}. Sở thích: ${user?.interests?.joinToString { it.displayName } ?: "Chưa có"}."
             }
-        }
     }
 
-    private fun buildDataContextPrompt(user: User, trips: List<Trip>, expenses: List<Expense>, wishlist: List<Destination>): String {
+    private fun buildDataContextPrompt(user: User, trips: List<Trip>, expenses: List<Expense>, wishlist: List<Destination>, tripsLoaded: Boolean, expensesLoaded: Boolean): String {
         val sb = StringBuilder()
         val userName = user.fullName ?: "User"
         
         sb.append("\n\nTHÔNG TIN DỮ LIỆU CỦA NGƯỜI DÙNG ($userName):\n")
         sb.append("- Sở thích: ${user.interests.joinToString { it.displayName }}\n")
-        sb.append("- Tổng số chuyến đi: ${trips.size}\n")
+        sb.append(if (tripsLoaded) "- Tổng số chuyến đi: ${trips.size}\n" else "- Chưa tải được dữ liệu chuyến đi.\n")
         
         if (wishlist.isNotEmpty()) {
             sb.append("- Danh sách yêu thích (Wishlist): ${wishlist.joinToString { it.name }}\n")
@@ -115,8 +114,8 @@ class ChatViewModel @Inject constructor(
             }
         }
 
-        val totalSpent = expenses.sumOf { it.amount }
-        sb.append("\n- Tổng chi tiêu tất cả chuyến đi: ${String.format("%,.0f", totalSpent)} VND\n")
+        val totals = com.example.travelmate.domain.model.expenseTotals(expenses)
+        sb.append(if (!expensesLoaded) "\n- Chưa tải được chi tiêu.\n" else if (totals.isEmpty()) "\n- Chưa có khoản chi được ghi nhận.\n" else "\n- Chi tiêu theo nguyên tệ, chưa quy đổi: " + totals.entries.joinToString("; ") { (currency, amount) -> "$amount $currency" } + "\n")
         if (expenses.isNotEmpty()) {
             sb.append("- 5 giao dịch gần nhất:\n")
             expenses.take(5).forEach { exp ->
@@ -128,7 +127,8 @@ class ChatViewModel @Inject constructor(
     }
 
     fun sendMessage(content: String) {
-        if (content.isBlank()) return
+        if (content.isBlank() || _uiState.value.isLoading) return
+        failedMessage = null
 
         val userMessage = GroqMessage("user", content)
         
@@ -155,6 +155,8 @@ class ChatViewModel @Inject constructor(
         )
 
         viewModelScope.launch {
+            fetchUserDataContext()
+            messagesWithContext[0] = GroqMessage("system", baseSystemPrompt + userDataContext)
             val result = chatRepository.getChatResponse(messagesWithContext)
             result.onSuccess { assistantMessage ->
                 _uiState.value = _uiState.value.copy(
@@ -162,12 +164,20 @@ class ChatViewModel @Inject constructor(
                     isLoading = false
                 )
             }.onFailure { exception ->
+                failedMessage = content
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
                     error = exception.message ?: "Failed to get AI response"
                 )
             }
         }
+    }
+
+    fun retryLastMessage() {
+        val content = failedMessage ?: return
+        if (_uiState.value.isLoading) return
+        if (_uiState.value.messages.lastOrNull()?.role == "user") _uiState.value = _uiState.value.copy(messages = _uiState.value.messages.dropLast(1))
+        sendMessage(content)
     }
 
     fun clearError() {

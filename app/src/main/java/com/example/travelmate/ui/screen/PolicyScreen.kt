@@ -60,7 +60,7 @@ fun PolicyScreen(onBackClick: () -> Unit) {
             
             PolicySection(
                 title = "2. Chính sách bảo mật",
-                content = "Chúng tôi tôn trọng quyền riêng tư của bạn. Dữ liệu cá nhân (email, tên, sở thích) được thu thập chỉ nhằm mục đích cải thiện trải nghiệm người dùng và cá nhân hóa các gợi ý du lịch.\n\nDữ liệu của bạn được lưu trữ an toàn trên hệ thống Firebase và không được chia sẻ với bên thứ ba mà không có sự đồng ý của bạn."
+                content = "Chúng tôi tôn trọng quyền riêng tư của bạn. Dữ liệu cá nhân (email, tên, sở thích) được thu thập chỉ nhằm mục đích cải thiện trải nghiệm người dùng và cá nhân hóa các gợi ý du lịch.\n\nTài khoản và dữ liệu chuyến đi được lưu trên Firebase; ảnh của ứng dụng được lưu trên Supabase. Một số tính năng gửi nội dung cần thiết tới dịch vụ bản đồ, tìm chỗ ở, thời tiết hoặc trợ lý AI tương ứng khi bạn sử dụng. Không đưa thông tin cá nhân không cần thiết vào nội dung trao đổi với AI."
             )
 
             PolicySection(

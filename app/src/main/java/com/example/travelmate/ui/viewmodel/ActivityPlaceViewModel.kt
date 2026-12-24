@@ -93,5 +93,5 @@ class ActivityPlaceViewModel @Inject constructor(private val places: MapPlaceRep
     }
 
     fun clearSelection() { generation++; job?.cancel(); state.update { it.copy(selected = null, busy = false) } }
-    fun close() { generation++; job?.cancel() }
+    fun close() { generation++; job?.cancel(); state.update { it.copy(busy = false) } }
 }

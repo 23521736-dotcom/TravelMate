@@ -35,5 +35,7 @@ data class TripEntity(
     val syncStatus: SyncStatus = SyncStatus.SYNCED,
     @ColumnInfo(defaultValue = "''") val destinationProvince: String = "",
     val destinationLatitude: Double? = null,
-    val destinationLongitude: Double? = null
+    val destinationLongitude: Double? = null,
+    @ColumnInfo(defaultValue = "''") val mutationId: String = "",
+    val mutationBase: String? = null
 )

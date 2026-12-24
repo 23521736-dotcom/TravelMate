@@ -320,7 +320,7 @@ fun DetailedTripCard(
                 }
 
                 IconButton(
-                    onClick = { },
+                    onClick = onClick,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(16.dp)

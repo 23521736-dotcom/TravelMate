@@ -9,6 +9,7 @@ interface DestinationRepository {
     fun resolveDestination(id: String): Flow<NetworkResult<Destination>>
     fun getDestinations(): Flow<NetworkResult<List<Destination>>>
     fun getDestinationById(id: String): Flow<NetworkResult<Destination>>
+    suspend fun savedDestination(uid: String, id: String): Destination? = null
     fun getRecommendedDestinations(limit: Int = 10): Flow<NetworkResult<List<Destination>>>
     fun getSavedOfflineDestinations(): Flow<NetworkResult<List<Destination>>>
     fun seedDatabase(): Flow<NetworkResult<Unit>>

@@ -40,6 +40,13 @@
 
         <!-- Disable default WorkManagerInitializer for Hilt WorkManager -->
         <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.mediafiles"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/media_file_paths" />
+        </provider>
+        <provider
             android:name="androidx.startup.InitializationProvider"
             android:authorities="${applicationId}.androidx-startup"
             android:exported="false"

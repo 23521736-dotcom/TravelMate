@@ -24,7 +24,7 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 @Singleton
 class PreferenceDataStore @Inject constructor(
     @ApplicationContext private val context: Context
-) {
+) : com.example.travelmate.domain.repository.SearchHistoryRepository {
     private val IS_DARK_MODE = booleanPreferencesKey("is_dark_mode")
     private val USER_DATA = stringPreferencesKey("user_data")
     private val IS_FIRST_TIME = booleanPreferencesKey("is_first_time")
@@ -95,4 +95,22 @@ class PreferenceDataStore @Inject constructor(
             preferences.remove(USER_DATA)
         }
     }
+    override fun searches(userId: String): Flow<List<String>> = context.dataStore.data.map { values ->
+        runCatching { json.decodeFromString<List<String>>(values[stringPreferencesKey("searches_$userId")] ?: "[]") }.getOrDefault(emptyList())
+    }
+    private suspend fun changeSearches(userId: String, transform: (List<String>) -> List<String>) {
+        require(userId.isNotBlank())
+        val key = stringPreferencesKey("searches_$userId")
+        context.dataStore.edit { values ->
+            val previous = runCatching { json.decodeFromString<List<String>>(values[key] ?: "[]") }.getOrDefault(emptyList())
+            values[key] = json.encodeToString(transform(previous).distinct().take(20))
+        }
+    }
+    override suspend fun rememberSearch(userId: String, query: String) {
+        val value = query.trim().take(120)
+        if (value.length >= 3) changeSearches(userId) { listOf(value) + it.filterNot { row -> row.equals(value, true) } }
+    }
+    override suspend fun removeSearch(userId: String, query: String) = changeSearches(userId) { it - query }
+    override suspend fun clearSearches(userId: String) = changeSearches(userId) { emptyList() }
+
 }

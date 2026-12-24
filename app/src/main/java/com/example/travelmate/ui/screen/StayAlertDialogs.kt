@@ -27,7 +27,7 @@ import com.example.travelmate.ui.theme.GrayText
 enum class StayAlert { OUTSIDE_TRIP, OVER_BUDGET, REMOVE }
 
 @Composable
-fun StayAlertDialog(alert: StayAlert, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+fun StayAlertDialog(alert: StayAlert, onDismiss: () -> Unit, onConfirm: () -> Unit, message: String? = null) {
     val destructive = alert == StayAlert.REMOVE || alert == StayAlert.OVER_BUDGET
     val accent = if (destructive) Color(0xFFC62828) else BluePrimary
     val title = when (alert) {
@@ -35,10 +35,10 @@ fun StayAlertDialog(alert: StayAlert, onDismiss: () -> Unit, onConfirm: () -> Un
         StayAlert.OVER_BUDGET -> "Vượt ngân sách"
         StayAlert.REMOVE -> "Xóa chỗ ở này?"
     }
-    val detail = when (alert) {
-        StayAlert.OUTSIDE_TRIP -> "Ngày trả phòng 12 Th12 nằm ngoài chuyến đi, kết thúc vào ngày 10 Th12."
-        StayAlert.OVER_BUDGET -> "Lần lưu này vượt ngân sách còn lại 300,000 đ."
-        StayAlert.REMOVE -> "Check-in/check-out trong lịch trình và chi phí 1,950,000 đ cũng sẽ được gỡ."
+    val detail = message ?: when (alert) {
+        StayAlert.OUTSIDE_TRIP -> "Ngày lưu trú nằm ngoài thời gian chuyến đi."
+        StayAlert.OVER_BUDGET -> "Chi phí này vượt ngân sách còn lại."
+        StayAlert.REMOVE -> "Lựa chọn sẽ bị xóa khỏi shortlist. Đây không phải hủy đặt phòng với nhà cung cấp."
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -47,7 +47,7 @@ fun StayAlertDialog(alert: StayAlert, onDismiss: () -> Unit, onConfirm: () -> Un
         text = { Text(detail, fontSize = 13.sp, color = GrayText, textAlign = TextAlign.Center) },
         confirmButton = { Button(onClick = onConfirm, colors = ButtonDefaults.buttonColors(containerColor = accent)) { Text(if (alert == StayAlert.REMOVE) "Xóa" else "Vẫn lưu") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy", color = BluePrimary) } },
-        containerColor = Color.White,
+        containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(22.dp)
     )
 }

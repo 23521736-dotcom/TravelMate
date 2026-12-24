@@ -171,7 +171,7 @@ fun DestinationDetailScreen(
 
                         // Glassmorphism Favorite Button
                         IconButton(
-                            onClick = { authViewModel.toggleWishlist(destination.id) },
+                            onClick = { authViewModel.toggleWishlist(destination) },
                             modifier = Modifier
                                 .statusBarsPadding()
                                 .align(Alignment.TopEnd)
@@ -371,6 +371,7 @@ fun DestinationDetailScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
+                            uiState.reviewsError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                             TextButton(onClick = { onWriteReviewClick(destinationId) }) {
                                 Text(text = "Viết đánh giá", color = BluePrimary, fontWeight = FontWeight.Bold)
                             }
@@ -725,7 +726,7 @@ fun MiniMapCard(destination: Destination, onDirectionsClick: () -> Unit) {
             com.example.travelmate.domain.model.GeoPoint(destination.latitude, destination.longitude)),
         onDismiss = { showGoongMap = false }
     )
-    val staticMapUrl = "https://maps.geoapify.com/v1/staticmap?style=osm-bright&width=600&height=300&center=lonlat:${destination.longitude},${destination.latitude}&zoom=15&marker=lonlat:${destination.longitude},${destination.latitude};color:%230284c7;size:medium&apiKey=fc415480b8b0473790661a20b28ac855"
+    val staticMapUrl = "https://maps.geoapify.com/v1/staticmap?style=osm-bright&width=600&height=300&center=lonlat:${destination.longitude},${destination.latitude}&zoom=15&marker=lonlat:${destination.longitude},${destination.latitude};color:%230284c7;size:medium&apiKey=${com.example.travelmate.BuildConfig.GEOAPIFY_API_KEY}"
 
     Surface(
         modifier = Modifier.fillMaxWidth(),

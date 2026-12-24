@@ -26,14 +26,14 @@ import com.example.travelmate.ui.viewmodel.ExploreViewModel
 fun WishlistScreen(
     onBackClick: () -> Unit,
     onDestinationClick: (String) -> Unit,
-    exploreViewModel: ExploreViewModel = hiltViewModel(),
+    viewModel: com.example.travelmate.ui.viewmodel.WishlistViewModel = hiltViewModel(),
     authViewModel: AuthViewModel = hiltViewModel()
 ) {
-    val exploreUiState by exploreViewModel.uiState.collectAsState()
+    val wishlist by viewModel.uiState.collectAsState()
     val authUiState by authViewModel.uiState.collectAsState()
     
     val wishlistIds = authUiState.user?.wishlistIds ?: emptyList()
-    val wishlistedDestinations = exploreUiState.destinations.filter { it.id in wishlistIds }
+    val wishlistedDestinations = wishlist.destinations
 
     Scaffold(
         topBar = {
@@ -51,7 +51,11 @@ fun WishlistScreen(
             )
         }
     ) { paddingValues ->
-        if (wishlistedDestinations.isEmpty()) {
+        if (wishlist.loading && wishlistedDestinations.isEmpty()) {
+            Box(Modifier.fillMaxSize().padding(paddingValues), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        } else if (wishlist.error != null && wishlistedDestinations.isEmpty()) {
+            Column(Modifier.padding(paddingValues).padding(24.dp)) { Text(wishlist.error.orEmpty()); TextButton(onClick = viewModel::refresh) { Text("Thử lại") } }
+        } else if (wishlistedDestinations.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -77,11 +81,13 @@ fun WishlistScreen(
                     .background(MaterialTheme.colorScheme.background),
                 contentPadding = PaddingValues(bottom = 20.dp)
             ) {
+                if (wishlist.error != null) item { TextButton(onClick = viewModel::refresh) { Text(wishlist.error.orEmpty() + " Thử lại") } }
+                if (wishlist.more) item { TextButton(onClick = viewModel::loadMore) { Text("Tải thêm địa điểm yêu thích") } }
                 items(wishlistedDestinations) { destination ->
                     PopularDestinationCard(
                         destination = destination,
                         isWishlisted = true,
-                        onWishlistToggle = { authViewModel.toggleWishlist(destination.id) },
+                        onWishlistToggle = { authViewModel.toggleWishlist(destination) },
                         onClick = { onDestinationClick(destination.id) }
                     )
                 }

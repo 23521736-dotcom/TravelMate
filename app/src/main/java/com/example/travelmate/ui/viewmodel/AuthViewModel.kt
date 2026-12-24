@@ -8,13 +8,10 @@ import com.example.travelmate.domain.repository.AuthRepository
 import com.example.travelmate.domain.usecase.auth.ForgotPasswordUseCase
 import com.example.travelmate.domain.usecase.auth.LoginUseCase
 import com.example.travelmate.domain.usecase.auth.SignUpUseCase
-import com.example.travelmate.domain.usecase.auth.VerifyOTPUseCase
 import com.example.travelmate.domain.repository.DestinationRepository
 import com.example.travelmate.ui.state.AuthUiState
 import com.example.travelmate.util.NetworkResult
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,7 +24,6 @@ class AuthViewModel @Inject constructor(
     private val loginUseCase: LoginUseCase,
     private val signUpUseCase: SignUpUseCase,
     private val forgotPasswordUseCase: ForgotPasswordUseCase,
-    private val verifyOTPUseCase: VerifyOTPUseCase,
     private val repository: AuthRepository,
     private val destinationRepository: DestinationRepository
 ) : ViewModel() {
@@ -35,7 +31,6 @@ class AuthViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(AuthUiState())
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
 
-    private var verificationPollingJob: Job? = null
 
     init {
         checkSession()
@@ -133,47 +128,9 @@ class AuthViewModel @Inject constructor(
                     _uiState.update { it.copy(
                         isLoading = false, 
                         isSuccess = false, 
-                        isRegistrationComplete = false,
                         isAwaitingEmailVerification = true,
                         user = result.data
                     ) }
-                }
-                is NetworkResult.Error -> _uiState.update { it.copy(isLoading = false, error = result.message) }
-                else -> _uiState.update { it.copy(isLoading = false) }
-            }
-        }
-    }
-
-    fun verifyRegistrationOTP(email: String, otp: String) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null) }
-            val result = repository.verifyRegistrationOTP(email, otp)
-            when (result) {
-                is NetworkResult.Success -> {
-                    // Mark Firebase user as verified manually or skip if not possible client-side
-                    // For now, we simulate success and let polling/check handle the rest
-                    // Actually, we can just trigger the success state
-                    _uiState.update { it.copy(
-                        isLoading = false,
-                        isRegistrationComplete = true,
-                        isAwaitingEmailVerification = false,
-                        error = "Xác thực thành công!"
-                    ) }
-                    stopEmailVerificationPolling()
-                }
-                is NetworkResult.Error -> _uiState.update { it.copy(isLoading = false, error = result.message) }
-                else -> _uiState.update { it.copy(isLoading = false) }
-            }
-        }
-    }
-
-    fun resendRegistrationEmail(email: String) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null) }
-            val result = repository.resendVerificationEmail(email)
-            when (result) {
-                is NetworkResult.Success -> {
-                    _uiState.update { it.copy(isLoading = false, error = "Email xác thực mới đã được gửi!") }
                 }
                 is NetworkResult.Error -> _uiState.update { it.copy(isLoading = false, error = result.message) }
                 else -> _uiState.update { it.copy(isLoading = false) }
@@ -191,78 +148,7 @@ class AuthViewModel @Inject constructor(
             _uiState.update { it.copy(isLoading = true, error = null) }
             val result = forgotPasswordUseCase(trimmedEmail)
             when (result) {
-                is NetworkResult.Success -> _uiState.update { it.copy(isLoading = false, isOtpSent = true) }
-                is NetworkResult.Error -> _uiState.update { it.copy(isLoading = false, error = result.message) }
-                else -> _uiState.update { it.copy(isLoading = false) }
-            }
-        }
-    }
-
-    fun verifyOTP(email: String, otp: String) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null) }
-            val result = verifyOTPUseCase(email, otp)
-            when (result) {
-                is NetworkResult.Success -> _uiState.update { it.copy(isLoading = false, isOtpVerified = true, otpCode = otp) }
-                is NetworkResult.Error -> _uiState.update { it.copy(isLoading = false, error = result.message) }
-                else -> _uiState.update { it.copy(isLoading = false) }
-            }
-        }
-    }
-
-    fun resendVerificationEmail(email: String) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null) }
-            val result = repository.resendVerificationEmail(email)
-            when (result) {
-                is NetworkResult.Success -> {
-                    _uiState.update { it.copy(isLoading = false, error = "Email xác thực đã được gửi lại!") }
-                }
-                is NetworkResult.Error -> _uiState.update { it.copy(isLoading = false, error = result.message) }
-                else -> _uiState.update { it.copy(isLoading = false) }
-            }
-        }
-    }
-
-    private fun startEmailVerificationPolling() {
-        verificationPollingJob?.cancel()
-        verificationPollingJob = viewModelScope.launch {
-            while (true) {
-                delay(3000)
-                val result = repository.checkEmailVerificationStatus()
-                if (result is NetworkResult.Success && result.data == true) {
-                    val currentUser = repository.getCurrentUser()
-                    _uiState.update { it.copy(
-                        isSuccess = true, 
-                        isRegistrationComplete = true,
-                        isAwaitingEmailVerification = false, 
-                        user = currentUser,
-                        error = "Xác thực email thành công!"
-                    ) }
-                    stopEmailVerificationPolling()
-                    break
-                }
-            }
-        }
-    }
-
-    fun stopEmailVerificationPolling() {
-        verificationPollingJob?.cancel()
-        verificationPollingJob = null
-    }
-
-    override fun onCleared() {
-        super.onCleared()
-        stopEmailVerificationPolling()
-    }
-
-    fun resetPassword(email: String, newPassword: String) {
-        val otp = _uiState.value.otpCode ?: ""
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null) }
-            val result = repository.resetPasswordWithOTP(email, otp, newPassword)
-            when (result) {
-                is NetworkResult.Success -> _uiState.update { it.copy(isLoading = false, isPasswordReset = true) }
+                is NetworkResult.Success -> _uiState.update { it.copy(isLoading = false, isResetEmailRequested = true) }
                 is NetworkResult.Error -> _uiState.update { it.copy(isLoading = false, error = result.message) }
                 else -> _uiState.update { it.copy(isLoading = false) }
             }
@@ -278,15 +164,19 @@ class AuthViewModel @Inject constructor(
         photoBytes: ByteArray? = null
     ) {
         viewModelScope.launch {
-            android.util.Log.d("AuthViewModel", "Updating profile for user: $name")
             _uiState.update { it.copy(isLoading = true, error = null, isSuccess = false) }
+            val uid = repository.getCurrentUser()?.uid
+            if (uid == null) {
+                _uiState.update { it.copy(isLoading = false, error = "Bạn cần đăng nhập lại.") }
+                return@launch
+            }
             
-            var photoUrl: String? = _uiState.value.user?.photoUrl
+            var photoUrl: String? = null
             if (photoBytes != null) {
                 val timestamp = System.currentTimeMillis()
                 val randomString = java.util.UUID.randomUUID().toString().take(6)
                 val fileName = "${timestamp}_$randomString.jpg"
-                val path = "users/$fileName"
+                val path = "profiles/$uid/$fileName"
                 
                 // Cần collect kết quả upload trước khi gọi updateProfile
                 val uploadResult = repository.uploadImage(path, photoBytes)
@@ -304,15 +194,14 @@ class AuthViewModel @Inject constructor(
                 if (_uiState.value.error != null) return@launch
             }
 
+            if (repository.getCurrentUser()?.uid != uid) return@launch
             repository.updateProfile(name, displayName, location, bio, interests, photoUrl).collect { result ->
                 when (result) {
                     is NetworkResult.Loading -> _uiState.update { it.copy(isLoading = true) }
                     is NetworkResult.Success -> {
-                        android.util.Log.d("AuthViewModel", "Profile updated successfully for ${result.data.email}")
                         _uiState.update { it.copy(isLoading = false, user = result.data, isSuccess = true) }
                     }
                     is NetworkResult.Error -> {
-                        android.util.Log.e("AuthViewModel", "Profile update failed: ${result.message}")
                         _uiState.update { it.copy(isLoading = false, error = result.message) }
                     }
                 }
@@ -345,9 +234,9 @@ class AuthViewModel @Inject constructor(
         }
     }
 
-    fun toggleWishlist(destinationId: String) {
+    fun toggleWishlist(destination: com.example.travelmate.domain.model.Destination) {
         viewModelScope.launch {
-            repository.toggleWishlist(destinationId).collect { result ->
+            repository.toggleWishlist(destination.id, destination).collect { result ->
                 if (result is NetworkResult.Success) {
                     val currentUser = repository.getCurrentUser()
                     _uiState.update { it.copy(user = currentUser) }

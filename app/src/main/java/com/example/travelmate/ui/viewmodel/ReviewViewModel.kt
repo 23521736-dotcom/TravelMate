@@ -11,7 +11,6 @@ import com.example.travelmate.domain.model.Review
 import com.example.travelmate.domain.repository.AuthRepository
 import com.example.travelmate.domain.repository.DestinationRepository
 import com.example.travelmate.domain.repository.ReviewRepository
-import com.example.travelmate.domain.repository.TripRepository
 import com.example.travelmate.util.ImageCompressor
 import com.example.travelmate.util.NetworkResult
 import com.example.travelmate.worker.OfflineSyncScheduler
@@ -29,8 +28,10 @@ import javax.inject.Inject
 
 data class ReviewUiState(
     val reviews: List<Review> = emptyList(),
+    val editingReview: Review? = null,
     val isLoading: Boolean = false,
     val isSuccess: Boolean = false,
+    val savedPending: Boolean = false,
     val error: String? = null
 )
 
@@ -38,13 +39,28 @@ data class ReviewUiState(
 class ReviewViewModel @Inject constructor(
     private val reviewRepository: ReviewRepository,
     private val authRepository: AuthRepository,
-    private val tripRepository: TripRepository,
     private val destinationRepository: DestinationRepository,
     private val reviewDao: ReviewDao
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ReviewUiState())
     val uiState: StateFlow<ReviewUiState> = _uiState.asStateFlow()
+
+    private val draftId = UUID.randomUUID().toString()
+    fun loadReview(id: String) {
+        if (_uiState.value.editingReview?.id == id || _uiState.value.isLoading) return
+        _uiState.update { it.copy(isLoading = true, error = null) }
+        viewModelScope.launch {
+            try {
+                val user = authRepository.getCurrentUser() ?: error("Bạn cần đăng nhập lại.")
+                val result = reviewRepository.getUserReviews(user.uid).first { it !is NetworkResult.Loading }
+                if (result is NetworkResult.Success) _uiState.update { it.copy(editingReview = result.data.find { row -> row.id == id } ?: error("Đánh giá không còn tồn tại.")) }
+                else error((result as? NetworkResult.Error)?.message ?: "Chưa tải được đánh giá.")
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { _uiState.update { it.copy(error = e.message ?: "Chưa tải được đánh giá.") } }
+            finally { _uiState.update { it.copy(isLoading = false) } }
+        }
+    }
 
     fun getReviews(destinationId: String) {
         viewModelScope.launch {
@@ -65,101 +81,54 @@ class ReviewViewModel @Inject constructor(
         comment: String,
         imageUris: List<Uri>
     ) {
+        if (_uiState.value.isLoading) return
+        if (!rating.isFinite() || rating !in 1f..5f || imageUris.distinct().size + _uiState.value.editingReview?.imageUrls.orEmpty().size > 10) {
+            _uiState.update { it.copy(error = "Chọn điểm từ 1 đến 5 và tối đa 10 ảnh.") }
+            return
+        }
+        _uiState.update { it.copy(isLoading = true, error = null) }
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
-            val user = authRepository.getCurrentUser() ?: return@launch
-
-            val destResult = destinationRepository.getDestinationById(destinationId).first()
-            if (destResult is NetworkResult.Success) {
-                val destinationName = destResult.data.name
-                val destinationImage = destResult.data.coverImage ?: ""
-                
-                val uploadedImageUrls = mutableListOf<String>()
-                val localSavedUris = mutableListOf<String>()
-                var hasUploadError = false
-
-                // Process images sequentially to keep RAM footprint minimal (<20MB)
-                for (uri in imageUris) {
-                    val compressedBytes = ImageCompressor.compressImageUri(context, uri, maxDimension = 1024, quality = 80)
-                        ?: run {
-                            _uiState.update { it.copy(isLoading = false, error = "Không thể nén một trong các ảnh đã chọn") }
-                            return@launch
-                        }
-                    val timestamp = System.currentTimeMillis()
-                    val randomString = UUID.randomUUID().toString().take(6)
-                    val fileName = "${timestamp}_$randomString.jpg"
-                    val path = "reviews/$destinationId/$fileName"
-                    val internalFile = ImageCompressor.saveToInternalStorage(context, compressedBytes, fileName)
-                        ?: run {
-                            _uiState.update { it.copy(isLoading = false, error = "Không thể lưu ảnh tạm để đồng bộ") }
-                            return@launch
-                        }
-
-                    // Keep a local file only when this particular upload did not reach storage.
-                    try {
-                        val uploadResult = tripRepository.uploadImage(path, compressedBytes).first { it !is NetworkResult.Loading }
-                        if (uploadResult is NetworkResult.Success) {
-                            uploadedImageUrls.add(uploadResult.data)
-                            ImageCompressor.deleteInternalFile(internalFile)
-                        } else {
-                            hasUploadError = true
-                            localSavedUris.add(Uri.fromFile(internalFile).toString())
-                        }
-                    } catch (e: Exception) {
-                        hasUploadError = true
-                        localSavedUris.add(Uri.fromFile(internalFile).toString())
-                    }
+            val staged = mutableListOf<java.io.File>()
+            var accepted = false
+            try {
+                val user = authRepository.getCurrentUser() ?: error("Bạn cần đăng nhập lại để viết đánh giá.")
+                val previous = _uiState.value.editingReview
+                val id = previous?.id ?: draftId
+                val existing = withContext(Dispatchers.IO) { reviewDao.getReview(id) }
+                check(existing == null || existing.syncStatus == SyncStatus.SYNCED) {
+                    "Đánh giá đang chờ xử lý. Kiểm tra Trạng thái đồng bộ trước khi sửa tiếp."
                 }
-
-                val reviewId = UUID.randomUUID().toString()
+                val result = destinationRepository.getDestinationById(destinationId).first { it !is NetworkResult.Loading }
+                val destination = (result as? NetworkResult.Success)?.data ?: error("Không tìm thấy địa điểm.")
+                for (uri in imageUris.distinct()) {
+                    val bytes = ImageCompressor.compressImageUri(context, uri, maxDimension = 1024, quality = 80)
+                        ?: error("Không thể đọc một trong các ảnh. Hãy chọn lại ảnh đó.")
+                    staged += ImageCompressor.saveToInternalStorage(context, bytes, UUID.randomUUID().toString() + ".jpg")
+                        ?: error("Không thể lưu ảnh tạm để đồng bộ.")
+                }
+                check(authRepository.getCurrentUser()?.uid == user.uid) { "Phiên đăng nhập đã thay đổi." }
                 val review = Review(
-                    id = reviewId,
-                    destinationId = destinationId,
-                    userId = user.uid,
-                    userName = user.fullName ?: "Traveler",
-                    userPhotoUrl = user.photoUrl,
-                    rating = rating,
-                    comment = comment,
-                    imageUrls = uploadedImageUrls,
-                    destinationName = destinationName,
-                    destinationImage = destinationImage
+                    id = id, destinationId = destinationId, userId = user.uid,
+                    userName = user.fullName ?: "Traveler", userPhotoUrl = user.photoUrl,
+                    rating = rating, comment = comment, imageUrls = previous?.imageUrls.orEmpty(),
+                    destinationName = destination.name, destinationImage = destination.coverImage.orEmpty(),
+                    createdAt = previous?.createdAt ?: System.currentTimeMillis()
                 )
-
-                if (hasUploadError || uploadedImageUrls.size < imageUris.size) {
-                    // Offline or partial upload failure -> Save to Room DB with PENDING_CREATE sync status
-                    withContext(Dispatchers.IO) {
-                        val reviewEntity = review.toEntity(
-                            syncStatus = SyncStatus.PENDING_CREATE,
-                            localImageUris = localSavedUris
-                        )
-                        reviewDao.insertReview(reviewEntity)
-                    }
-                    OfflineSyncScheduler.enqueue(context)
-                    _uiState.update { it.copy(isLoading = false, isSuccess = true) }
-                } else {
-                    // All images uploaded online -> Save to Firestore, then cache as synced.
-                    reviewRepository.addReview(review).collect { result ->
-                        when (result) {
-                            is NetworkResult.Success -> {
-                                withContext(Dispatchers.IO) {
-                                    reviewDao.insertReview(review.toEntity(SyncStatus.SYNCED))
-                                }
-                                _uiState.update { it.copy(isLoading = false, isSuccess = true) }
-                            }
-                            is NetworkResult.Error -> {
-                                // Image URLs are already durable; only the review write remains pending.
-                                withContext(Dispatchers.IO) {
-                                    reviewDao.insertReview(review.toEntity(SyncStatus.PENDING_CREATE))
-                                }
-                                OfflineSyncScheduler.enqueue(context)
-                                _uiState.update { it.copy(isLoading = false, isSuccess = true) }
-                            }
-                            else -> {}
-                        }
-                    }
+                withContext(Dispatchers.IO) {
+                    reviewDao.insertReview(review.toEntity(SyncStatus.PENDING_CREATE, staged.map { Uri.fromFile(it).toString() }))
+                    accepted = true
                 }
-            } else {
-                _uiState.update { it.copy(isLoading = false, error = "Không tìm thấy thông tin địa danh") }
+                OfflineSyncScheduler.enqueue(context)
+                _uiState.update { it.copy(isSuccess = true, savedPending = true) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _uiState.update { it.copy(error = error.message ?: "Không lưu được đánh giá.") }
+            } finally {
+                if (!accepted) withContext(kotlinx.coroutines.NonCancellable) {
+                    staged.forEach { ImageCompressor.deleteInternalFile(it) }
+                }
+                _uiState.update { it.copy(isLoading = false) }
             }
         }
     }

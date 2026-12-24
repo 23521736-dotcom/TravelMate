@@ -56,6 +56,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -116,7 +117,7 @@ fun StayDetailScreen(
             )
         },
         bottomBar = {
-            Surface(color = Color.White, shadowElevation = 8.dp) {
+            Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 8.dp) {
                 Button(
                     onClick = onReserveClick,
                     enabled = hotel != null,
@@ -209,7 +210,7 @@ fun StayDetailScreen(
                         Text("Chưa có đánh giá để hiển thị.", color = GrayText, fontSize = 12.sp)
                     } else {
                         state.reviews.take(5).forEach { review ->
-                            Surface(color = Color.White, shape = RoundedCornerShape(11.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                            Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(11.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
                                 Column(Modifier.padding(12.dp)) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                         Text(review.author ?: "Khách", fontWeight = FontWeight.Bold, fontSize = 12.sp)
@@ -245,7 +246,7 @@ private fun String.asReadableHotelDescription(): String =
 
 @Composable
 private fun RateCard(rate: HotelRateQuote) {
-    Surface(color = Color.White, shape = RoundedCornerShape(11.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+    Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(11.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
         Column(Modifier.padding(12.dp)) {
             Text(rate.roomName ?: "Phòng theo mức giá khả dụng", fontWeight = FontWeight.Bold, fontSize = 13.sp)
             rate.boardType?.let { Text(it, color = GrayText, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp)) }
@@ -268,11 +269,18 @@ fun SaveStayScreen(
     viewModel: StayViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsState()
-    var guests by remember { mutableIntStateOf(2) }
-    var rooms by remember { mutableIntStateOf(1) }
-    var notes by remember { mutableStateOf("") }
+    var guests by rememberSaveable(tripId, hotelId) { mutableIntStateOf(2) }
+    var rooms by rememberSaveable(tripId, hotelId) { mutableIntStateOf(1) }
+    var notes by rememberSaveable(tripId, hotelId) { mutableStateOf("") }
     LaunchedEffect(tripId, hotelId) { viewModel.loadShortlistContext(tripId, hotelId) }
-    LaunchedEffect(state.criteria) { state.criteria?.let { guests = it.rooms * it.adultsPerRoom + it.childrenAges.size; rooms = it.rooms } }
+    var initialized by rememberSaveable(tripId, hotelId) { mutableStateOf(false) }
+    LaunchedEffect(state.criteria) {
+        if (!initialized) state.criteria?.let {
+            guests = it.rooms * it.adultsPerRoom + it.childrenAges.size
+            rooms = it.rooms
+            initialized = true
+        }
+    }
 
     Scaffold(
         containerColor = GrayBackground,
@@ -283,7 +291,7 @@ fun SaveStayScreen(
             )
         },
         bottomBar = {
-            Surface(color = Color.White, shadowElevation = 8.dp) {
+            Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 8.dp) {
                 Button(
                     onClick = { viewModel.saveShortlist(guests, rooms, notes) { success -> if (success) onSave() } },
                     enabled = !state.isSaving && !state.isLoading && state.hotel != null,
@@ -302,7 +310,7 @@ fun SaveStayScreen(
                 Button(onClick = { viewModel.loadShortlistContext(tripId, hotelId) }, modifier = Modifier.padding(top = 12.dp)) { Text("Thử lại") }
             }
             else -> Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp)) {
-                Surface(color = Color.White, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         state.hotel?.hotel?.imageUrl?.let { image ->
                             AsyncImage(image, null, Modifier.size(58.dp).clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop)

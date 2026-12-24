@@ -119,13 +119,13 @@ fun LoginScreen(
                     
                     if (uiState.error!!.contains("xác thực email")) {
                         Text(
-                            text = "Gửi lại email xác thực",
+                            text = "Đến đăng ký để gửi lại liên kết",
                             color = BluePrimary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier
                                 .padding(top = 4.dp)
-                                .clickable { viewModel.resendVerificationEmail(email) }
+                                .clickable { onSignUpClick() }
                         )
                     }
                 }

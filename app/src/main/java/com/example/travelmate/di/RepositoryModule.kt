@@ -25,6 +25,16 @@ import javax.inject.Singleton
 @Module
 @InstallIn(SingletonComponent::class)
 abstract class RepositoryModule {
+    @Binds @Singleton
+    abstract fun bindSyncStatus(repository: com.example.travelmate.data.repository.RoomSyncStatusRepository): com.example.travelmate.domain.repository.SyncStatusRepository
+
+    @Binds @Singleton
+    abstract fun bindSearchHistory(store: com.example.travelmate.data.local.PreferenceDataStore): com.example.travelmate.domain.repository.SearchHistoryRepository
+
+
+    @Binds
+    @Singleton
+    abstract fun bindMediaRepository(implementation: com.example.travelmate.data.repository.FirestoreMediaRepository): com.example.travelmate.domain.repository.MediaRepository
 
     @Binds
     @Singleton

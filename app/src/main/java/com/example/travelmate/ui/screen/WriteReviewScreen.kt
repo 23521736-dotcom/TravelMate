@@ -16,6 +16,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,6 +35,7 @@ import com.example.travelmate.ui.viewmodel.ReviewViewModel
 @Composable
 fun WriteReviewScreen(
     destinationId: String,
+    reviewId: String? = null,
     onBackClick: () -> Unit,
     onSuccess: () -> Unit,
     viewModel: ReviewViewModel = hiltViewModel()
@@ -41,18 +43,30 @@ fun WriteReviewScreen(
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
     
-    var rating by remember { mutableFloatStateOf(0f) }
+    var rating by rememberSaveable(destinationId, reviewId) { mutableFloatStateOf(0f) }
     var comment by remember { mutableStateOf("") }
-    val selectedImages = remember { mutableStateListOf<Uri>() }
+    var selectedImageStrings by rememberSaveable(destinationId, reviewId) { mutableStateOf(listOf<String>()) }
+    val selectedImages = selectedImageStrings.map(Uri::parse)
+    var selectionMessage by remember { mutableStateOf<String?>(null) }
+    var initialized by rememberSaveable(destinationId, reviewId) { mutableStateOf(false) }
+    LaunchedEffect(reviewId) { reviewId?.let(viewModel::loadReview) }
+    LaunchedEffect(uiState.editingReview?.id) {
+        if (!initialized) uiState.editingReview?.let { rating = it.rating; comment = it.comment; initialized = true }
+    }
     
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(10)
     ) { uris ->
-        selectedImages.addAll(uris)
+        uris.forEach { uri -> runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
+        val capacity = (10 - uiState.editingReview?.imageUrls.orEmpty().size).coerceAtLeast(0)
+        val combined = (selectedImageStrings + uris.map(Uri::toString)).distinct()
+        selectionMessage = if (combined.size > capacity) "Mỗi đánh giá tối đa 10 ảnh, kể cả ảnh đã đăng." else null
+        selectedImageStrings = combined.take(capacity)
     }
 
     LaunchedEffect(uiState.isSuccess) {
         if (uiState.isSuccess) {
+            if (uiState.savedPending) android.widget.Toast.makeText(context, "Đã lưu trên máy, đang chờ đồng bộ đánh giá.", android.widget.Toast.LENGTH_LONG).show()
             onSuccess()
             viewModel.resetState()
         }
@@ -61,7 +75,7 @@ fun WriteReviewScreen(
     Scaffold(
         topBar = {
             CenterAlignedTopAppBar(
-                title = { Text("Write Review", fontWeight = FontWeight.Bold) },
+                title = { Text(if (reviewId == null) "Viết đánh giá" else "Sửa đánh giá", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBackClick) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, tint = BluePrimary)
@@ -81,14 +95,14 @@ fun WriteReviewScreen(
                     .height(56.dp),
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = BluePrimary),
-                enabled = !uiState.isLoading && rating > 0
+                enabled = !uiState.isLoading && rating > 0 && (reviewId == null || uiState.editingReview != null)
             ) {
                 if (uiState.isLoading) {
                     CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp))
                 } else {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Submit Review", fontWeight = FontWeight.Bold)
+                    Text(if (reviewId == null) "Đăng đánh giá" else "Lưu thay đổi", fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -172,11 +186,14 @@ fun WriteReviewScreen(
                             verticalArrangement = Arrangement.Center
                         ) {
                             Icon(Icons.Default.PhotoCamera, contentDescription = null, tint = BluePrimary)
-                            Text("Upload", fontSize = 12.sp, color = BluePrimary)
+                            Text("Thêm ảnh", fontSize = 12.sp, color = BluePrimary)
                         }
                     }
                 }
                 
+                items(uiState.editingReview?.imageUrls.orEmpty()) { url ->
+                    AsyncImage(url, "Ảnh đã đăng, được giữ khi lưu lại", Modifier.size(100.dp).clip(RoundedCornerShape(16.dp)), contentScale = ContentScale.Crop)
+                }
                 items(selectedImages) { uri ->
                     Box(modifier = Modifier.size(100.dp)) {
                         AsyncImage(
@@ -186,7 +203,7 @@ fun WriteReviewScreen(
                             contentScale = ContentScale.Crop
                         )
                         IconButton(
-                            onClick = { selectedImages.remove(uri) },
+                            onClick = { selectedImageStrings = selectedImageStrings - uri.toString() },
                             modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(24.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.5f))
                         ) {
                             Icon(Icons.Default.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
@@ -195,6 +212,7 @@ fun WriteReviewScreen(
                 }
             }
             
+            selectionMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             if (uiState.error != null) {
                 Text(text = uiState.error!!, color = Color.Red, fontSize = 12.sp, modifier = Modifier.padding(top = 16.dp))
             }

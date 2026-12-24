@@ -1,5 +1,6 @@
 package com.example.travelmate.ui.screen
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -92,7 +93,9 @@ fun StayTab(
     error: String?,
     onFindPlaceClick: () -> Unit,
     onRefresh: () -> Unit,
-    onRemoveStay: (Stay) -> Unit
+    onRemoveStay: (Stay) -> Unit,
+    onOpenStay: (Stay) -> Unit = {},
+    canEdit: Boolean = true
 ) {
     Column(Modifier.fillMaxSize().background(GrayBackground).padding(16.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -119,7 +122,7 @@ fun StayTab(
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 16.dp)
             ) {
                 items(stays, key = { it.id }) { stay ->
-                    StayListCard(stay, onRemove = { onRemoveStay(stay) })
+                    StayListCard(stay, onRemove = { onRemoveStay(stay) }, onOpen = { onOpenStay(stay) }, canEdit = canEdit)
                 }
             }
         }
@@ -128,8 +131,8 @@ fun StayTab(
 }
 
 @Composable
-private fun StayListCard(stay: Stay, onRemove: () -> Unit) {
-    Surface(color = Color.White, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+private fun StayListCard(stay: Stay, onRemove: () -> Unit, onOpen: () -> Unit, canEdit: Boolean) {
+    Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Surface(color = Color(0xFFE6F0FF), shape = RoundedCornerShape(8.dp)) {
@@ -137,9 +140,9 @@ private fun StayListCard(stay: Stay, onRemove: () -> Unit) {
                 }
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                     Text(stay.placeName, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(if (stay.status == Stay.STATUS_BOOKED) "Đã xác nhận" else "Đang cân nhắc", color = BluePrimary, fontSize = 10.sp)
+                    Text(if (stay.status == Stay.STATUS_BOOKED) "Bạn đánh dấu đã đặt" else "Đang cân nhắc", color = BluePrimary, fontSize = 10.sp)
                 }
-                if (stay.status != Stay.STATUS_BOOKED) {
+                if (canEdit && stay.status != Stay.STATUS_BOOKED) {
                     androidx.compose.material3.IconButton(onClick = onRemove) {
                         Icon(Icons.Default.Delete, "Xóa shortlist", tint = GrayText)
                     }

@@ -24,6 +24,7 @@ import javax.inject.Inject
 data class DestinationDetailUiState(
     val destination: Destination? = null,
     val reviews: List<Review> = emptyList(),
+    val reviewsError: String? = null,
     val nearbyPlaces: List<Destination> = emptyList(),
     val weatherData: WeatherUiData? = null,
     val wikiSummary: String? = null,
@@ -78,7 +79,7 @@ class DestinationDetailViewModel @Inject constructor(
                     }
                     is NetworkResult.Success -> {
                         val basicDest = result.data
-                        _uiState.update { it.copy(destination = basicDest, error = null) }
+                        _uiState.update { it.copy(destination = basicDest, isLoading = false, error = null) }
                         getReviews(id)
                         
                         // Load full SSOT bundle (Wikipedia, Weather, Nearby Places) for THIS new destination
@@ -137,6 +138,8 @@ class DestinationDetailViewModel @Inject constructor(
                             state
                         }
                     }
+                } else if (res is NetworkResult.Error) {
+                    _uiState.update { it.copy(isNearbyLoading = false) }
                 }
             }
         }
@@ -146,42 +149,18 @@ class DestinationDetailViewModel @Inject constructor(
         reviewsJob?.cancel()
         reviewsJob = viewModelScope.launch {
             reviewRepository.getReviewsForDestination(destinationId).collect { result ->
-                val firestoreReviews = (result as? NetworkResult.Success)?.data.orEmpty()
-                val reviews = if (firestoreReviews.isNotEmpty()) {
-                    firestoreReviews
-                } else if (destinationId.startsWith("geoapify_")) {
-                    val placeName = _uiState.value.destination?.name ?: "Địa điểm này"
-                    val location = _uiState.value.destination?.location ?: "khu vực"
-                    listOf(
-                        Review(
-                            id = "rev_geo_1",
-                            destinationId = destinationId,
-                            userId = "u1",
-                            userName = "Minh Tuấn",
-                            userPhotoUrl = "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde",
-                            rating = 5.0f,
-                            comment = "Chuyến đi tuyệt vời tới $placeName ($location). Cảnh quan đẹp, vị trí rất chính xác từ Geoapify!",
-                            createdAt = System.currentTimeMillis() - 86400000L * 2
-                        ),
-                        Review(
-                            id = "rev_geo_2",
-                            destinationId = destinationId,
-                            userId = "u2",
-                            userName = "Phương Anh",
-                            userPhotoUrl = "https://images.unsplash.com/photo-1494790108377-be9c29b29330",
-                            rating = 4.5f,
-                            comment = "Địa điểm đẹp và đáng để ghé thăm tại $location. Rất khuyên mọi người nên trải nghiệm thử!",
-                            createdAt = System.currentTimeMillis() - 86400000L * 5
-                        )
-                    )
-                } else {
-                    emptyList()
+                if (result is NetworkResult.Loading) return@collect
+                if (result is NetworkResult.Error) {
+                    _uiState.update { it.copy(reviewsError = result.message) }
+                    return@collect
                 }
+                val reviews = (result as NetworkResult.Success).data
 
                 _uiState.update { state ->
-                    val avgRating = if (reviews.isNotEmpty()) reviews.map { it.rating }.average() else state.destination?.rating ?: 4.5
+                    val avgRating = if (reviews.isNotEmpty()) reviews.map { it.rating }.average() else state.destination?.rating ?: 0.0
                     state.copy(
                         reviews = reviews,
+                        reviewsError = null,
                         destination = state.destination?.copy(
                             rating = avgRating,
                             reviewCount = if (reviews.isNotEmpty()) reviews.size else state.destination?.reviewCount ?: 0

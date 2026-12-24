@@ -1,34 +1,32 @@
-package com.example.travelmate.ui.viewmodel
+﻿package com.example.travelmate.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.travelmate.domain.model.Expense
-import com.example.travelmate.domain.model.MonthlyBudget
-import com.example.travelmate.domain.model.Notification
-import com.example.travelmate.domain.repository.AuthRepository
-import com.example.travelmate.domain.repository.BudgetRepository
-import com.example.travelmate.domain.repository.NotificationRepository
-import com.example.travelmate.domain.repository.TripRepository
+import com.example.travelmate.domain.model.*
+import com.example.travelmate.domain.repository.*
 import com.example.travelmate.util.NetworkResult
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import java.time.*
+import java.util.UUID
 import javax.inject.Inject
 
 data class ExpenseUiState(
     val isLoading: Boolean = false,
     val expenses: List<Expense> = emptyList(),
-    val currentMonthExpenses: List<Expense> = emptyList(),
-    val totalSpentVnd: Double = 0.0,
-    val currentMonthTotalVnd: Double = 0.0,
+    val tripNames: Map<String, String> = emptyMap(),
+    val month: String = YearMonth.now().toString(),
     val monthlyBudget: MonthlyBudget? = null,
+    val budgetSaved: Int = 0,
+    val isSavingBudget: Boolean = false,
     val error: String? = null
-)
+) {
+    val currentMonthExpenses: List<Expense> get() = expenses.filter {
+        YearMonth.from(Instant.ofEpochMilli(it.date).atZone(ZoneId.systemDefault())).toString() == month
+    }
+    val monthlySummary get() = currencyBudgetSummary(monthlyBudget?.currency ?: "VND", monthlyBudget?.amount ?: 0.0, currentMonthExpenses)
+}
 
 @HiltViewModel
 class ExpenseViewModel @Inject constructor(
@@ -37,144 +35,104 @@ class ExpenseViewModel @Inject constructor(
     private val budgetRepository: BudgetRepository,
     private val notificationRepository: NotificationRepository
 ) : ViewModel() {
-
-    private val _uiState = MutableStateFlow(ExpenseUiState())
-    val uiState: StateFlow<ExpenseUiState> = _uiState.asStateFlow()
-
-    private val currentMonth = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
-
-    init {
-        refreshData()
-    }
+    private val state = MutableStateFlow(ExpenseUiState())
+    val uiState = state.asStateFlow()
+    private var expensesJob: Job? = null
+    private var budgetJob: Job? = null
+    private var tripsJob: Job? = null
+    private val reminders = mutableSetOf<String>()
+    init { refreshData() }
 
     fun refreshData() {
+        expensesJob?.cancel()
+        tripsJob?.cancel()
+        tripsJob = viewModelScope.launch {
+            val uid = authRepository.getCurrentUser()?.uid ?: return@launch
+            tripRepository.getUserTrips(uid).catch { /* Expense data remains usable without trip labels. */ }.collect { result ->
+                if (result is NetworkResult.Success) state.update { it.copy(tripNames = result.data.associate { trip -> trip.id to trip.name }) }
+            }
+        }
+        loadBudget()
+        expensesJob = viewModelScope.launch {
+            val uid = authRepository.getCurrentUser()?.uid ?: return@launch
+            tripRepository.getAllExpenses(uid).catch {
+                state.update { it.copy(isLoading = false, error = "Chưa tải được chi tiêu. Vui lòng thử lại.") }
+            }.collect { result ->
+                when (result) {
+                    is NetworkResult.Loading -> state.update { it.copy(isLoading = it.expenses.isEmpty()) }
+                    is NetworkResult.Error -> state.update { it.copy(isLoading = false, error = result.message) }
+                    is NetworkResult.Success -> {
+                        state.update { it.copy(expenses = result.data.sortedByDescending(Expense::date), isLoading = false, error = null) }
+                        checkBudget()
+                    }
+                }
+            }
+        }
+    }
+
+    fun changeMonth(delta: Long) {
+        state.update { it.copy(month = YearMonth.parse(it.month).plusMonths(delta).toString(), monthlyBudget = null) }
+        loadBudget()
+    }
+
+    private fun loadBudget() {
+        budgetJob?.cancel()
+        val month = state.value.month
+        budgetJob = viewModelScope.launch {
+            val uid = authRepository.getCurrentUser()?.uid ?: return@launch
+            try {
+                when (val result = budgetRepository.getMonthlyBudget(uid, month).first { it !is NetworkResult.Loading }) {
+                    is NetworkResult.Success -> { state.update { it.copy(monthlyBudget = result.data) }; checkBudget() }
+                    is NetworkResult.Error -> state.update { it.copy(error = result.message) }
+                    else -> Unit
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { state.update { it.copy(error = "Chưa tải được ngân sách tháng.") } }
+        }
+    }
+
+    private fun checkBudget() {
+        val snapshot = state.value
+        val budget = snapshot.monthlyBudget ?: return
+        val summary = snapshot.monthlySummary
+        if (budget.hasNotifiedThreshold || !summary.comparable || budget.amount <= 0 || !budget.amount.isFinite() || budget.thresholdPercent !in 1..100 ||
+            summary.spentInBudgetCurrency < budget.amount * budget.thresholdPercent / 100) return
+        val key = UUID.nameUUIDFromBytes("monthly:${budget.userId}:${snapshot.month}:${budget.currency}:${budget.amount}:${budget.thresholdPercent}".toByteArray()).toString()
+        if (!reminders.add(key)) return
         viewModelScope.launch {
-            val userId = authRepository.getCurrentUser()?.uid ?: ""
-            if (userId.isEmpty()) return@launch
-
-            // Fetch Budget and Expenses concurrently using launch blocks
-            launch {
-                budgetRepository.getMonthlyBudget(userId, currentMonth).collect { result ->
-                    if (result is NetworkResult.Success) {
-                        _uiState.update { it.copy(monthlyBudget = result.data) }
-                    }
-                }
-            }
-
-            launch {
-                tripRepository.getAllExpenses(userId).collect { result ->
-                    when (result) {
-                        is NetworkResult.Loading -> _uiState.update { it.copy(isLoading = true) }
-                        is NetworkResult.Success -> {
-                            val allExpenses = result.data
-                            val total = allExpenses.sumOf { convertToVnd(it.amount, it.currency) }
-                            
-                            val monthExpenses = allExpenses.filter { 
-                                try {
-                                    SimpleDateFormat("yyyy-MM", Locale.US).format(Date(it.date)) == currentMonth
-                                } catch (e: Exception) { false }
-                            }
-                            val monthTotal = monthExpenses.sumOf { convertToVnd(it.amount, it.currency) }
-
-                            _uiState.update { it.copy(
-                                isLoading = false, 
-                                expenses = allExpenses, 
-                                currentMonthExpenses = monthExpenses,
-                                totalSpentVnd = total,
-                                currentMonthTotalVnd = monthTotal
-                            ) }
-
-                            checkBudgetThreshold(userId, monthTotal)
-                        }
-                        is NetworkResult.Error -> _uiState.update { it.copy(isLoading = false, error = result.message) }
-                    }
-                }
-            }
+            try {
+                notificationRepository.addNotificationIfAbsent(Notification(id = key, userId = budget.userId,
+                    title = "Cảnh báo ngân sách tháng", message = "Bạn đã dùng ít nhất ${budget.thresholdPercent}% ngân sách ${budget.currency} tháng ${snapshot.month}.",
+                    type = "monthly_budget", actionUrl = "expenses"))
+                budgetRepository.updateNotificationFlag(budget.userId, snapshot.month, true).first { it !is NetworkResult.Loading }
+            } catch (e: CancellationException) { reminders.remove(key); throw e }
+            catch (e: Exception) { reminders.remove(key) }
         }
     }
 
-    private var isNotifying = false
-
-    private fun checkBudgetThreshold(userId: String, currentSpent: Double) {
-        val budget = _uiState.value.monthlyBudget ?: return
-        if (budget.amount <= 0 || budget.hasNotifiedThreshold || isNotifying) return
-
-        val thresholdAmount = budget.amount * (budget.thresholdPercent / 100.0)
-        if (currentSpent >= thresholdAmount) {
-            isNotifying = true
-            viewModelScope.launch {
-                // Add Notification
-                val notification = Notification(
-                    userId = userId,
-                    title = "Cảnh báo ngân sách",
-                    message = "Bạn đã chi tiêu vượt quá ${budget.thresholdPercent}% ngân sách tháng $currentMonth.",
-                    type = "budget"
-                )
-                notificationRepository.addNotification(notification).collect { result ->
-                    if (result is NetworkResult.Success) {
-                        // Mark as notified so we don't spam
-                        budgetRepository.updateNotificationFlag(userId, currentMonth, true).collect { flagResult ->
-                            if (flagResult is NetworkResult.Success) {
-                                _uiState.update { it.copy(monthlyBudget = budget.copy(hasNotifiedThreshold = true)) }
-                            }
-                            isNotifying = false
-                        }
-                    } else {
-                        isNotifying = false
-                    }
-                }
-            }
+    fun saveBudget(amount: Double, thresholdPercent: Int, currency: String = "VND") {
+        if (state.value.isSavingBudget) return
+        if (!amount.isFinite() || amount <= 0 || thresholdPercent !in 1..100 || !currency.matches(Regex("[A-Z]{3}"))) {
+            state.update { it.copy(error = "Nhập ngân sách dương, đơn vị tiền hợp lệ và ngưỡng từ 1 đến 100%.") }; return
         }
-    }
-
-    fun saveBudget(amount: Double, thresholdPercent: Int) {
+        val month = state.value.month
+        state.update { it.copy(isSavingBudget = true, error = null) }
         viewModelScope.launch {
-            val userId = authRepository.getCurrentUser()?.uid ?: ""
-            if (userId.isEmpty()) return@launch
-
-            val currentSpent = _uiState.value.currentMonthTotalVnd
-            if (amount <= currentSpent) {
-                _uiState.update { it.copy(error = "Ngân sách mới phải lớn hơn tổng chi tiêu hiện tại (${String.format(Locale.US, "%,.0f", currentSpent)} đ)") }
-                return@launch
-            }
-
-            val newBudget = MonthlyBudget(
-                userId = userId,
-                month = currentMonth,
-                amount = amount,
-                thresholdPercent = thresholdPercent,
-                hasNotifiedThreshold = false
-            )
-
-            budgetRepository.saveMonthlyBudget(newBudget).collect { result ->
-                if (result is NetworkResult.Success) {
-                    _uiState.update { it.copy(monthlyBudget = newBudget, error = null) }
-                    // Re-check threshold with new budget
-                    checkBudgetThreshold(userId, _uiState.value.currentMonthTotalVnd)
-                } else if (result is NetworkResult.Error) {
-                    _uiState.update { it.copy(error = result.message) }
+            try {
+                val uid = authRepository.getCurrentUser()?.uid ?: error("Bạn cần đăng nhập lại.")
+                val budget = MonthlyBudget(userId = uid, month = month, amount = amount, thresholdPercent = thresholdPercent, currency = currency)
+                when (val result = budgetRepository.saveMonthlyBudget(budget).first { it !is NetworkResult.Loading }) {
+                    is NetworkResult.Success -> {
+                        state.update { it.copy(monthlyBudget = budget, budgetSaved = it.budgetSaved + 1) }
+                        checkBudget()
+                    }
+                    is NetworkResult.Error -> state.update { it.copy(error = result.message) }
+                    else -> Unit
                 }
-            }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { state.update { it.copy(error = e.message ?: "Không lưu được ngân sách.") } }
+            finally { state.update { it.copy(isSavingBudget = false) } }
         }
     }
-
-    fun clearError() {
-        _uiState.update { it.copy(error = null) }
-    }
-
-    fun convertToVnd(amount: Double, currency: String?): Double {
-        val safeCurrency = currency?.uppercase() ?: "VND"
-        val rate = when (safeCurrency) {
-            "USD" -> 25400.0
-            "EUR" -> 27500.0
-            "SGD" -> 18800.0
-            "THB" -> 750.0
-            "JPY" -> 165.0
-            "KRW" -> 18.5
-            "CNY" -> 3500.0
-            "GBP" -> 32000.0
-            else -> 1.0
-        }
-        return amount * rate
-    }
+    fun clearError() { state.update { it.copy(error = null) } }
 }

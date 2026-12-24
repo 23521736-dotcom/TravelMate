@@ -6,6 +6,10 @@
 /functions/.env*
 /functions/lib/
 /functions/node_modules/
+/firestore-tests/node_modules/
+/firestore-debug.log
+/firebase-debug.log
+/firebase-export-*/
 google-services.json
 serviceAccountKey.json
 /.idea/caches

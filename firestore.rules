@@ -1,0 +1,187 @@
+﻿rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signed() { return request.auth != null; }
+    function self(uid) { return signed() && request.auth.uid == uid; }
+    function trip(id) { return /databases/$(database)/documents/trips/$(id); }
+    function member(id, uid) {
+      return /databases/$(database)/documents/tripMembers/$(id)/members/$(uid);
+    }
+    function index(id, uid) {
+      return /databases/$(database)/documents/userTrips/$(uid)/trips/$(id);
+    }
+    function joined(id) {
+      return signed() && get(member(id, request.auth.uid)).data.status == 'JOINED';
+    }
+    function owner(id) {
+      return joined(id) && get(trip(id)).data.userId == request.auth.uid &&
+        get(member(id, request.auth.uid)).data.role == 'OWNER';
+    }
+    function activeTrip(id) { return exists(trip(id)) && !get(trip(id)).data.get('deleting', false); }
+    function editor(id) {
+      return joined(id) && get(member(id, request.auth.uid)).data.role in ['OWNER', 'EDITOR'];
+    }
+    function maintainsOwner(id, uid) {
+      return getAfter(member(id, uid)).data.role == 'OWNER' &&
+        getAfter(member(id, uid)).data.status == 'JOINED';
+    }
+    function tripEditFields() {
+      return [
+        'name', 'description', 'budgetAmount', 'destination', 'destinationId', 'destinationProvince',
+        'destinationLatitude', 'destinationLongitude', 'startDate', 'endDate', 'durationDays',
+        'status', 'itinerary', 'coverImageUrl', 'galleryUrls'
+      ];
+    }
+
+    match /users/{uid} {
+      allow read: if self(uid);
+      allow create: if self(uid) && request.resource.data.uid == uid &&
+        !request.resource.data.keys().hasAny(['password', 'cccdNumber', 'cccdAddress', 'cccdPhotoBase64']) &&
+        request.resource.data.get('isBlocked', false) == false;
+      allow update: if self(uid) && !request.resource.data.diff(resource.data).affectedKeys()
+        .hasAny(['uid', 'email', 'isBlocked', 'blockedReason', 'requiresEmailVerification']) &&
+        !request.resource.data.diff(resource.data).addedKeys()
+          .hasAny(['password', 'cccdNumber', 'cccdFullName', 'cccdDob', 'cccdAddress', 'cccdPhotoBase64']) &&
+        !request.resource.data.diff(resource.data).changedKeys()
+          .hasAny(['password', 'cccdNumber', 'cccdFullName', 'cccdDob', 'cccdAddress', 'cccdPhotoBase64']);
+      match /private/{doc} { allow read, write: if self(uid); }
+      match /savedPlaces/{id} {
+        allow read, delete: if self(uid);
+        allow create, update: if self(uid) && request.resource.data.id == id &&
+          getAfter(/databases/$(database)/documents/users/$(uid)).data.wishlistIds.hasAny([id]);
+      }
+      match /reviewDeletes/{id} { allow read, create, update: if self(uid); }
+    }
+
+    match /destinations/{id} { allow read: if signed(); }
+
+    match /trips/{id} {
+      // The owner predicate also supports opening an indexed legacy trip during migration.
+      allow get: if signed() && !exists(trip(id));
+      allow read: if (signed() && resource.data.userId == request.auth.uid) || joined(id);
+      allow create: if signed() && request.resource.data.id == id &&
+        request.resource.data.userId == request.auth.uid && maintainsOwner(id, request.auth.uid) &&
+        getAfter(index(id, request.auth.uid)).data.tripId == id;
+      allow update: if
+        (editor(id) && activeTrip(id) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(tripEditFields())) ||
+        (owner(id) && activeTrip(id) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(tripEditFields().concat(['visibility']))) ||
+        (owner(id) && activeTrip(id) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deleting']) &&
+          request.resource.data.deleting == true) ||
+        (owner(id) && !activeTrip(id) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['galleryUrls'])) ||
+        (owner(id) && activeTrip(id) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['userId']) &&
+          request.resource.data.userId != resource.data.userId && maintainsOwner(id, request.resource.data.userId) &&
+          getAfter(member(id, resource.data.userId)).data.role == 'EDITOR');
+      allow delete: if owner(id) && resource.data.get('deleting', false);
+
+      match /photos/{photoId} {
+        allow read: if joined(id);
+        allow create, update: if editor(id) && activeTrip(id) && request.resource.data.tripId == id;
+        allow delete: if (editor(id) && activeTrip(id)) || owner(id);
+      }
+      match /stays/{stayId} {
+        allow read: if joined(id);
+        allow create: if editor(id) && activeTrip(id) && request.resource.data.tripId == id &&
+          request.resource.data.createdBy == request.auth.uid && request.resource.data.status == 'shortlist';
+        allow update: if editor(id) && activeTrip(id) && resource.data.status == 'shortlist' &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'checkInAt', 'checkOutAt', 'guests', 'rooms', 'notes', 'updatedAt'
+          ]);
+        allow delete: if (editor(id) && activeTrip(id) && resource.data.status == 'shortlist') || owner(id);
+      }
+    }
+
+    function validInvitation(data, id) {
+      let kind = data.get('invitationCollection', '');
+      let code = data.get('invitationCode', '');
+      let lookup = /databases/$(database)/documents/$(kind)/$(code);
+      return kind in ['inviteCodes', 'shareTokens'] && code.size() > 0 &&
+        get(lookup).data.tripId == id && !get(lookup).data.get('disabled', false);
+    }
+
+    match /tripMembers/{id}/members/{uid} {
+      allow read: if self(uid) || joined(id);
+      allow create: if self(uid) && request.resource.data.userId == uid &&
+        request.resource.data.tripId == id && request.resource.data.status == 'JOINED' &&
+        getAfter(index(id, uid)).data.tripId == id &&
+        ((request.resource.data.role == 'OWNER' && getAfter(trip(id)).data.userId == uid) ||
+          (request.resource.data.role == 'VIEWER' && activeTrip(id) && validInvitation(request.resource.data, id)));
+      allow update: if
+        (self(uid) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['userName', 'userPhotoUrl'])) ||
+        (owner(id) && activeTrip(id) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role']) &&
+          ((request.resource.data.role in ['VIEWER', 'EDITOR'] && resource.data.role != 'OWNER') ||
+           (request.resource.data.role == 'OWNER' && getAfter(trip(id)).data.userId == uid &&
+            getAfter(member(id, request.auth.uid)).data.role == 'EDITOR' && uid != request.auth.uid) ||
+           (resource.data.role == 'OWNER' && request.resource.data.role == 'EDITOR' &&
+            getAfter(trip(id)).data.userId != uid && maintainsOwner(id, getAfter(trip(id)).data.userId))));
+      allow delete: if (owner(id) && get(trip(id)).data.get('deleting', false)) ||
+        (resource.data.role != 'OWNER' && (self(uid) || owner(id)));
+    }
+
+    match /userTrips/{uid}/trips/{id} {
+      allow read: if self(uid);
+      allow create, update: if self(uid) && request.resource.data.tripId == id &&
+        getAfter(member(id, uid)).data.status == 'JOINED';
+      allow delete: if owner(id) || (self(uid) && !existsAfter(member(id, uid)));
+    }
+
+    match /{category}/{code} {
+      allow get: if signed() && category in ['inviteCodes', 'shareTokens'];
+      allow create: if signed() && category in ['inviteCodes', 'shareTokens'] &&
+        getAfter(trip(request.resource.data.tripId)).data.userId == request.auth.uid &&
+        code == getAfter(trip(request.resource.data.tripId)).data[category == 'inviteCodes' ? 'inviteCode' : 'shareToken'];
+      allow update: if category in ['inviteCodes', 'shareTokens'] && owner(resource.data.tripId) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['disabled']);
+      allow delete: if category in ['inviteCodes', 'shareTokens'] && owner(resource.data.tripId);
+    }
+
+    function personalExpense(data) { return data.tripId in ['', 'global']; }
+    match /expenses/{id} {
+      allow get: if signed() && !exists(/databases/$(database)/documents/expenses/$(id));
+      allow read: if signed() && (resource.data.userId == request.auth.uid ||
+        (!personalExpense(resource.data) && joined(resource.data.tripId)));
+      allow create: if signed() && request.resource.data.id == id && request.resource.data.userId == request.auth.uid &&
+        (personalExpense(request.resource.data) || (editor(request.resource.data.tripId) && activeTrip(request.resource.data.tripId)));
+      allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'amount', 'currency', 'category', 'description', 'date'
+        ]) &&
+        ((personalExpense(resource.data) && self(resource.data.userId)) ||
+          (!personalExpense(resource.data) && editor(resource.data.tripId) && activeTrip(resource.data.tripId)));
+      allow delete: if (personalExpense(resource.data) && self(resource.data.userId)) ||
+        (!personalExpense(resource.data) && (owner(resource.data.tripId) ||
+          (editor(resource.data.tripId) && activeTrip(resource.data.tripId))));
+    }
+
+    match /budgets/{uid}/months/{month} { allow read, write: if self(uid); }
+    match /tripLogs/{id}/logs/{log} {
+      allow read: if joined(id);
+      allow create: if joined(id) && activeTrip(id) && self(request.resource.data.userId) && request.resource.data.tripId == id;
+      allow delete: if owner(id) && get(trip(id)).data.get('deleting', false);
+    }
+
+    match /notifications/{uid}/items/{id} {
+      allow read, update, delete: if self(uid);
+      allow create: if request.resource.data.userId == uid &&
+        (self(uid) || (request.resource.data.type == 'role_change' &&
+          owner(request.resource.data.tripId) && exists(member(request.resource.data.tripId, uid))));
+    }
+
+    match /reviews/{destination}/items/{id} {
+      allow read: if signed();
+      allow create, update: if self(request.resource.data.userId) &&
+        (!exists(/databases/$(database)/documents/reviews/$(destination)/items/$(id)) || self(resource.data.userId)) &&
+        request.resource.data.id == id && request.resource.data.destinationId == destination &&
+        !existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/reviewDeletes/$(id)) &&
+        getAfter(/databases/$(database)/documents/user_reviews/$(request.auth.uid)/items/$(id)).data == request.resource.data;
+      allow delete: if self(resource.data.userId) &&
+        !existsAfter(/databases/$(database)/documents/user_reviews/$(request.auth.uid)/items/$(id));
+    }
+    match /user_reviews/{uid}/items/{id} {
+      allow read: if self(uid);
+      allow create, update: if self(uid) && request.resource.data.userId == uid &&
+        getAfter(/databases/$(database)/documents/reviews/$(request.resource.data.destinationId)/items/$(id)).data == request.resource.data;
+      allow delete: if self(uid) &&
+        !existsAfter(/databases/$(database)/documents/reviews/$(resource.data.destinationId)/items/$(id));
+    }
+    // Registration and password recovery are handled by Firebase Auth.
+  }
+}

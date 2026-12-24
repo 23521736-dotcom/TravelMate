@@ -24,6 +24,7 @@ enum class SearchMode {
 
 data class ExploreUiState(
     val destinations: List<Destination> = emptyList(),
+    val recentSearches: List<String> = emptyList(),
     val filteredDestinations: List<Destination> = emptyList(),
     val geoapifyDestinations: List<Destination> = emptyList(),
     val categories: List<String> = emptyList(),
@@ -39,7 +40,9 @@ data class ExploreUiState(
 @HiltViewModel
 class ExploreViewModel @Inject constructor(
     private val destinationRepository: DestinationRepository,
-    private val placeSearchRepository: com.example.travelmate.domain.repository.PlaceSearchRepository
+    private val placeSearchRepository: com.example.travelmate.domain.repository.PlaceSearchRepository,
+    private val history: com.example.travelmate.domain.repository.SearchHistoryRepository,
+    private val auth: com.example.travelmate.domain.repository.AuthRepository
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ExploreUiState())
@@ -50,6 +53,7 @@ class ExploreViewModel @Inject constructor(
     init {
         _uiState.update { it.copy(categories = listOf("All") + Category.values().map { it.displayName }) }
         fetchDestinations()
+        viewModelScope.launch { auth.getCurrentUser()?.uid?.let { uid -> history.searches(uid).collect { values -> _uiState.update { it.copy(recentSearches = values) } } } }
     }
 
     private fun fetchDestinations() {
@@ -61,6 +65,7 @@ class ExploreViewModel @Inject constructor(
                         _uiState.update { it.copy(
                             isLoading = false,
                             destinations = result.data,
+                            error = null,
                             filteredDestinations = result.data
                         )}
                         applyFilters()
@@ -73,6 +78,9 @@ class ExploreViewModel @Inject constructor(
         }
     }
 
+    fun rememberSearch() { viewModelScope.launch { auth.getCurrentUser()?.uid?.let { history.rememberSearch(it, _uiState.value.searchQuery) } } }
+    fun removeRecent(query: String) { viewModelScope.launch { auth.getCurrentUser()?.uid?.let { history.removeSearch(it, query) } } }
+    fun clearRecent() { viewModelScope.launch { auth.getCurrentUser()?.uid?.let { history.clearSearches(it) } } }
     fun onSearchQueryChange(query: String) {
         if (_uiState.value.searchQuery == query) return
         _uiState.update { it.copy(searchQuery = query, geoapifyDestinations = emptyList(), isGeoapifyLoading = false, onlineSearchError = null) }

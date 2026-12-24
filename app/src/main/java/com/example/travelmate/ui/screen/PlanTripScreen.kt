@@ -23,6 +23,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.activity.compose.BackHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -45,7 +47,9 @@ fun PlanTripScreen(
     viewModel: PlanTripViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
-    var currentStep by remember { mutableIntStateOf(1) }
+    val currentStep = uiState.step
+    val keyboard = LocalSoftwareKeyboardController.current
+    BackHandler(enabled = currentStep > 1) { viewModel.previousStep() }
 
     LaunchedEffect(uiState.isSuccess) {
         if (uiState.isSuccess && uiState.createdTripId != null) {
@@ -72,7 +76,7 @@ fun PlanTripScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
-                onClick = { if (currentStep > 1) currentStep-- else onBackClick() },
+                onClick = { if (currentStep > 1) viewModel.previousStep() else onBackClick() },
                 modifier = Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surface)
             ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface)
@@ -168,7 +172,7 @@ fun PlanTripScreen(
         ) {
             if (currentStep > 1) {
                 OutlinedButton(
-                    onClick = { currentStep-- },
+                    onClick = viewModel::previousStep,
                     modifier = Modifier.weight(1f).height(56.dp),
                     shape = RoundedCornerShape(16.dp),
                     border = androidx.compose.foundation.BorderStroke(1.dp, GrayBorder)
@@ -184,7 +188,8 @@ fun PlanTripScreen(
             } else {
                 Button(
                     onClick = {
-                        if (currentStep < 4) currentStep++
+                        keyboard?.hide()
+                        if (currentStep < 4) viewModel.nextStep()
                         else viewModel.createTrip()
                     },
                     modifier = Modifier.weight(if (currentStep > 1) 2f else 1f).height(56.dp),

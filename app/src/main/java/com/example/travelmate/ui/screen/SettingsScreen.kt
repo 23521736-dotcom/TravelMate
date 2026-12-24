@@ -28,6 +28,7 @@ import com.example.travelmate.ui.viewmodel.MainViewModel
 fun SettingsScreen(
     onBackClick: () -> Unit,
     onPolicyClick: () -> Unit,
+    onSyncStatusClick: () -> Unit = {},
     viewModel: MainViewModel = hiltViewModel()
 ) {
     val isDarkMode by viewModel.isDarkMode.collectAsState()
@@ -78,42 +79,6 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(24.dp))
 
             Text(
-                text = "CƠ SỞ DỮ LIỆU",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                color = GrayText,
-                modifier = Modifier.padding(bottom = 12.dp)
-            )
-
-            val authViewModel: com.example.travelmate.ui.viewmodel.AuthViewModel = hiltViewModel()
-            val authUiState by authViewModel.uiState.collectAsState()
-            val context = androidx.compose.ui.platform.LocalContext.current
-
-            SettingsMenuItem(
-                icon = Icons.Default.Place,
-                title = "Nạp địa danh & Đánh giá mẫu",
-                subtitle = if (authUiState.isLoading) "Đang tải dữ liệu..." else "50 Địa danh Việt Nam & Các đánh giá mẫu",
-                onClick = {
-                    authViewModel.seedDestinationsAndReviews {
-                        android.widget.Toast.makeText(context, "Đã nạp 50 địa danh và đánh giá mẫu vào Firestore!", android.widget.Toast.LENGTH_LONG).show()
-                    }
-                }
-            )
-
-            SettingsMenuItem(
-                icon = Icons.Default.CloudUpload,
-                title = "Nạp toàn bộ dữ liệu mẫu",
-                subtitle = if (authUiState.isLoading) "Đang tải dữ liệu..." else "Người dùng, Chuyến đi, Chi tiêu & Địa danh",
-                onClick = {
-                    authViewModel.seedDatabase {
-                        android.widget.Toast.makeText(context, "Đã nạp thành công toàn bộ dữ liệu vào Firestore!", android.widget.Toast.LENGTH_LONG).show()
-                    }
-                }
-            )
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            Text(
                 text = "ỨNG DỤNG",
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
@@ -121,11 +86,12 @@ fun SettingsScreen(
                 modifier = Modifier.padding(bottom = 12.dp)
             )
 
+            SettingsMenuItem(icon = Icons.Default.Sync, title = "Trạng thái đồng bộ", onClick = onSyncStatusClick)
+
             SettingsMenuItem(
                 icon = Icons.Default.Language,
                 title = "Ngôn ngữ",
                 subtitle = "Tiếng Việt",
-                onClick = { }
             )
             
             SettingsMenuItem(
@@ -137,8 +103,7 @@ fun SettingsScreen(
             SettingsMenuItem(
                 icon = Icons.Default.Info,
                 title = "Phiên bản",
-                subtitle = "1.0.0",
-                onClick = { },
+                subtitle = com.example.travelmate.BuildConfig.VERSION_NAME,
                 isLast = true
             )
         }
@@ -150,10 +115,10 @@ fun SettingsMenuItem(
     icon: ImageVector,
     title: String,
     subtitle: String? = null,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)? = null,
     isLast: Boolean = false
 ) {
-    Column(modifier = Modifier.clickable { onClick() }) {
+    Column(modifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -168,7 +133,7 @@ fun SettingsMenuItem(
                     Text(text = subtitle, fontSize = 13.sp, color = GrayText)
                 }
             }
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = GrayText)
+            if (onClick != null) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = GrayText)
         }
         if (!isLast) {
             HorizontalDivider(color = GrayBorder.copy(alpha = 0.5f), thickness = 0.5.dp)

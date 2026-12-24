@@ -10,7 +10,6 @@ import com.example.travelmate.domain.model.validatedSessionUser
 import com.example.travelmate.domain.repository.AuthRepository
 import com.example.travelmate.domain.repository.ReviewRepository
 import com.example.travelmate.domain.repository.TripRepository
-import com.example.travelmate.util.EmailUtils
 import com.example.travelmate.util.NetworkResult
 import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
@@ -26,6 +25,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -58,19 +58,8 @@ class AuthRepositoryImpl @Inject constructor(
 
     private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val usersRef = firestore.collection("users")
-    private val pendingRegRef = firestore.collection("pending_registrations")
-    private val otpsRef = firestore.collection("otps")
+    private fun identity(uid: String) = usersRef.document(uid).collection("private").document("identity")
     private val destinationsRef = firestore.collection("destinations")
-
-    private fun getEmailKey(email: String): String {
-        return email.trim()
-            .replace(".", ",")
-            .replace("#", "_")
-            .replace("$", "_")
-            .replace("[", "_")
-            .replace("]", "_")
-            .replace("/", "_")
-    }
 
     override suspend fun login(email: String, password: String): NetworkResult<User> = withContext(Dispatchers.IO) {
         val trimmedEmail = email.trim()
@@ -86,8 +75,13 @@ class AuthRepositoryImpl @Inject constructor(
             val uid = firebaseUser.uid
             val snapshot = usersRef.document(uid).get().await()
 
+            if (snapshot.getBoolean("requiresEmailVerification") == true && !firebaseUser.isEmailVerified) {
+                firebaseAuth.signOut()
+                return@withContext NetworkResult.Error("Mở email xác thực trước khi đăng nhập. Bạn có thể gửi lại liên kết qua màn đăng ký.")
+            }
+
             val user = if (snapshot.exists()) {
-                mapDocumentToUser(snapshot, uid)
+                readOwnIdentity(mapDocumentToUser(snapshot, uid))
             } else {
                 User(uid = uid, email = firebaseUser.email ?: trimmedEmail, fullName = "Traveler").also {
                     usersRef.document(uid).set(it).await()
@@ -101,6 +95,7 @@ class AuthRepositoryImpl @Inject constructor(
             }
 
             preferenceDataStore.saveUser(user)
+            com.example.travelmate.worker.OfflineSyncScheduler.enqueue(context)
             NetworkResult.Success(user)
         } catch (e: Exception) {
             val errorMsg = when {
@@ -121,7 +116,7 @@ class AuthRepositoryImpl @Inject constructor(
                 emit(NetworkResult.Error("Phiên đăng nhập đã thay đổi. Vui lòng thử lại."))
                 return@flow
             }
-            val user = mapDocumentToUser(snapshot, uid)
+            val user = readOwnIdentity(mapDocumentToUser(snapshot, uid))
             if (user.isBlocked) {
                 firebaseAuth.signOut()
                 preferenceDataStore.clearUser()
@@ -197,150 +192,49 @@ class AuthRepositoryImpl @Inject constructor(
     }
 
     override suspend fun signUp(email: String, password: String, name: String): NetworkResult<User> = withContext(Dispatchers.IO) {
-        val trimmedEmail = email.trim()
-        val trimmedPassword = password.trim()
-        val trimmedName = name.trim()
-
-        if (trimmedEmail.isEmpty() || trimmedPassword.isEmpty() || trimmedName.isEmpty()) {
-            return@withContext NetworkResult.Error("Vui long dien day du thong tin")
+        val address = email.trim()
+        val fullName = name.trim()
+        if (address.isBlank() || password.length < 6 || fullName.isBlank()) {
+            return@withContext NetworkResult.Error("Kiểm tra họ tên, email và mật khẩu từ 6 ký tự.")
         }
-
+        var signedInByRegistration = false
         try {
-            val emailKey = getEmailKey(trimmedEmail)
-            val otp = (100000..999999).random().toString()
-            val expiry = System.currentTimeMillis() + 10 * 60 * 1000
-
-            val pendingData = mapOf(
-                "email" to trimmedEmail,
-                "password" to trimmedPassword,
-                "fullName" to trimmedName,
-                "otp" to otp,
-                "expiry" to expiry
-            )
-            pendingRegRef.document(emailKey).set(pendingData).await()
-
-            val success = EmailUtils.sendOtpEmail(trimmedEmail, otp)
-            if (success) {
-                NetworkResult.Success(User(uid = "pending", email = trimmedEmail, fullName = trimmedName))
-            } else {
-                NetworkResult.Error("Khong the gui email OTP. Vui long thu lai.")
+            val account = try {
+                firebaseAuth.createUserWithEmailAndPassword(address, password).await().user
+            } catch (_: com.google.firebase.auth.FirebaseAuthUserCollisionException) {
+                firebaseAuth.signInWithEmailAndPassword(address, password).await().user
+            } ?: return@withContext NetworkResult.Error("Chưa tạo được tài khoản.")
+            signedInByRegistration = true
+            val ref = usersRef.document(account.uid)
+            val existing = ref.get(com.google.firebase.firestore.Source.SERVER).await()
+            if (account.isEmailVerified || (existing.exists() && existing.getBoolean("requiresEmailVerification") != true)) {
+                return@withContext NetworkResult.Error("Email đã có tài khoản. Hãy đăng nhập hoặc đặt lại mật khẩu.")
             }
-        } catch (e: Exception) {
-            NetworkResult.Error("Dang ky that bai: ${e.message}")
-        }
-    }
-
-    override suspend fun verifyRegistrationOTP(email: String, otp: String): NetworkResult<Unit> = withContext(Dispatchers.IO) {
-        val trimmedEmail = email.trim()
-        try {
-            val emailKey = getEmailKey(trimmedEmail)
-            val snapshot = pendingRegRef.document(emailKey).get().await()
-
-            if (!snapshot.exists()) return@withContext NetworkResult.Error("Thong tin dang ky khong ton tai")
-
-            val storedOtp = snapshot.getString("otp")
-            val expiry = snapshot.getLong("expiry") ?: 0L
-            val password = snapshot.getString("password") ?: ""
-            val name = snapshot.getString("fullName") ?: ""
-
-            if (storedOtp == otp && System.currentTimeMillis() < expiry) {
-                val authResult = firebaseAuth.createUserWithEmailAndPassword(trimmedEmail, password).await()
-                val uid = authResult.user?.uid ?: return@withContext NetworkResult.Error("Loi tao user")
-
-                val newUser = User(uid = uid, email = trimmedEmail, fullName = name, password = password)
-                usersRef.document(uid).set(newUser).await()
-                pendingRegRef.document(emailKey).delete().await()
-                preferenceDataStore.saveUser(newUser)
-
-                NetworkResult.Success(Unit)
-            } else if (System.currentTimeMillis() >= expiry) {
-                NetworkResult.Error("Ma OTP da het han")
-            } else {
-                NetworkResult.Error("Ma OTP khong chinh xac")
-            }
-        } catch (e: Exception) {
-            NetworkResult.Error("Xac thuc that bai: ${e.message}")
+            if (!existing.exists()) ref.set(mapOf(
+                "uid" to account.uid, "email" to address, "fullName" to fullName,
+                "requiresEmailVerification" to true
+            )).await()
+            account.sendEmailVerification().await()
+            NetworkResult.Success(User(uid = account.uid, email = address, fullName = existing.getString("fullName") ?: fullName))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            NetworkResult.Error("Chưa gửi được email xác thực. Hãy kiểm tra thông tin và thử lại.", error)
+        } finally {
+            if (signedInByRegistration) firebaseAuth.signOut()
         }
     }
 
     override suspend fun forgotPassword(email: String): NetworkResult<Unit> = withContext(Dispatchers.IO) {
-        val trimmedEmail = email.trim()
         try {
-            val emailKey = getEmailKey(trimmedEmail)
-            val otp = (100000..999999).random().toString()
-            val expiry = System.currentTimeMillis() + 10 * 60 * 1000
-
-            otpsRef.document(emailKey).set(mapOf("code" to otp, "expiry" to expiry)).await()
-
-            val success = EmailUtils.sendOtpEmail(trimmedEmail, otp)
-            if (success) NetworkResult.Success(Unit)
-            else NetworkResult.Error("Loi gui email")
-        } catch (e: Exception) {
-            NetworkResult.Error(e.message ?: "Loi")
-        }
-    }
-
-    override suspend fun verifyOTP(email: String, otp: String): NetworkResult<Unit> = withContext(Dispatchers.IO) {
-        val trimmedEmail = email.trim()
-        try {
-            val emailKey = getEmailKey(trimmedEmail)
-            val snapshot = otpsRef.document(emailKey).get().await()
-            val storedOtp = snapshot.getString("code")
-            val expiry = snapshot.getLong("expiry") ?: 0L
-
-            if (storedOtp == otp && System.currentTimeMillis() < expiry) NetworkResult.Success(Unit)
-            else NetworkResult.Error("Ma OTP khong hop le hoac het han")
-        } catch (e: Exception) {
-            NetworkResult.Error(e.message ?: "Loi")
-        }
-    }
-
-    override suspend fun resendVerificationEmail(email: String): NetworkResult<Unit> = withContext(Dispatchers.IO) {
-        val trimmedEmail = email.trim()
-        val emailKey = getEmailKey(trimmedEmail)
-        val otp = (100000..999999).random().toString()
-        val expiry = System.currentTimeMillis() + 10 * 60 * 1000
-
-        try {
-            val pendingRef = pendingRegRef.document(emailKey)
-            val pendingSnap = pendingRef.get().await()
-            if (pendingSnap.exists()) {
-                pendingRef.update(mapOf("otp" to otp, "expiry" to expiry)).await()
-            } else {
-                otpsRef.document(emailKey).set(mapOf("code" to otp, "expiry" to expiry), SetOptions.merge()).await()
-            }
-            EmailUtils.sendOtpEmail(trimmedEmail, otp)
+            firebaseAuth.sendPasswordResetEmail(email.trim()).await()
             NetworkResult.Success(Unit)
-        } catch (e: Exception) {
-            NetworkResult.Error(e.message ?: "Loi")
-        }
-    }
-
-    override suspend fun checkEmailVerificationStatus(): NetworkResult<Boolean> = NetworkResult.Success(true)
-
-    override suspend fun resetPasswordWithOTP(email: String, otp: String, newPassword: String): NetworkResult<Unit> = withContext(Dispatchers.IO) {
-        val trimmedEmail = email.trim()
-        try {
-            val emailKey = getEmailKey(trimmedEmail)
-            val snapshot = otpsRef.document(emailKey).get().await()
-            val storedOtp = snapshot.getString("code")
-            val expiry = snapshot.getLong("expiry") ?: 0L
-
-            if (storedOtp == otp && System.currentTimeMillis() < expiry) {
-                val userSnapshot = usersRef.whereEqualTo("email", trimmedEmail).limit(1).get().await()
-                val userDoc = userSnapshot.documents.firstOrNull()
-                if (userDoc != null) {
-                    userDoc.reference.update("password", newPassword).await()
-                }
-
-                firebaseAuth.sendPasswordResetEmail(trimmedEmail).await()
-                otpsRef.document(emailKey).delete().await()
-                NetworkResult.Success(Unit)
-            } else {
-                NetworkResult.Error("Ma xac thuc khong hop le hoac da het han")
-            }
-        } catch (e: Exception) {
-            NetworkResult.Error("Loi: ${e.message}")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: com.google.firebase.auth.FirebaseAuthInvalidUserException) {
+            NetworkResult.Success(Unit)
+        } catch (error: Exception) {
+            NetworkResult.Error("Chưa gửi được liên kết đặt lại mật khẩu. Hãy thử lại.", error)
         }
     }
 
@@ -362,24 +256,43 @@ class AuthRepositoryImpl @Inject constructor(
         validatedSessionUser(cachedUser, firebaseAuth.currentUser?.uid)
     }
 
-    override fun listenToUserRealtime(uid: String): Flow<User?> = callbackFlow {
-        if (firebaseAuth.currentUser?.uid != uid) {
-            close(IllegalStateException("Bạn cần đăng nhập lại để cập nhật hồ sơ."))
-            return@callbackFlow
+    private suspend fun readOwnIdentity(user: User): User {
+        val snapshot = try {
+            identity(user.uid).get().await()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
         }
-        val registration = usersRef.document(uid).addSnapshotListener { snapshot, error ->
-            if (error != null) {
-                close(error)
-                return@addSnapshotListener
-            }
+        return if (snapshot?.exists() == true) readIdentity(user, snapshot) else user
+    }
 
-            val document = snapshot ?: return@addSnapshotListener
-            if (firebaseAuth.currentUser?.uid != uid) return@addSnapshotListener
-            val user = mapDocumentToUser(document, uid)
-            repositoryScope.launch {
-                if (firebaseAuth.currentUser?.uid == uid) preferenceDataStore.saveUser(user)
+    private fun readIdentity(user: User, snapshot: DocumentSnapshot) = user.copy(
+        cccdNumber = snapshot.getString("cccdNumber"),
+        cccdFullName = snapshot.getString("cccdFullName"),
+        cccdDob = snapshot.getString("cccdDob"),
+        cccdGender = snapshot.getString("cccdGender"),
+        cccdAddress = snapshot.getString("cccdAddress"),
+        cccdReadAt = snapshot.getLong("cccdReadAt"),
+        isCccdChipRead = false
+    )
+
+    override fun listenToUserRealtime(uid: String): Flow<User?> =
+        profileSnapshots(usersRef.document(uid)).combine(profileSnapshots(identity(uid), optional = true)) { profile, privateInfo ->
+            if (firebaseAuth.currentUser?.uid != uid || profile == null) return@combine null
+            val user = mapDocumentToUser(profile, uid)
+            val result = if (privateInfo?.exists() == true) readIdentity(user, privateInfo) else user
+            preferenceDataStore.saveUser(result)
+            result
+        }
+
+    private fun profileSnapshots(ref: com.google.firebase.firestore.DocumentReference, optional: Boolean = false): Flow<DocumentSnapshot?> = callbackFlow {
+        val registration = ref.addSnapshotListener { snapshot, error ->
+            when {
+                error == null -> trySend(snapshot)
+                optional -> trySend(null)
+                else -> close(error)
             }
-            trySend(user)
         }
         awaitClose { registration.remove() }
     }
@@ -410,7 +323,7 @@ class AuthRepositoryImpl @Inject constructor(
             photoUrl?.let { updates["photoUrl"] = it }
 
             usersRef.document(uid).set(updates, SetOptions.merge()).await()
-            val user = mapDocumentToUser(usersRef.document(uid).get().await(), uid)
+            val user = readOwnIdentity(mapDocumentToUser(usersRef.document(uid).get().await(), uid))
             preferenceDataStore.saveUser(user)
             reviewRepository.updateUserInReviews(uid, user.fullName ?: name.trim(), user.photoUrl)
             tripRepository.updateUserInTripMembers(uid, user.fullName ?: name.trim(), user.photoUrl)
@@ -461,26 +374,39 @@ class AuthRepositoryImpl @Inject constructor(
 
     override suspend fun setFirstTime(isFirst: Boolean) = preferenceDataStore.setFirstTime(isFirst)
 
-    override fun toggleWishlist(destinationId: String): Flow<NetworkResult<Boolean>> = flow {
+    override fun toggleWishlist(destinationId: String, destination: Destination?): Flow<NetworkResult<Boolean>> = flow {
         val uid = firebaseAuth.currentUser?.uid ?: return@flow
         emit(NetworkResult.Loading)
         try {
             val userRef = usersRef.document(uid)
+            val savedRef = userRef.collection("savedPlaces").document(destinationId)
             val added = firestore.runTransaction { transaction ->
                 val snapshot = transaction.get(userRef)
                 val current = (snapshot.get("wishlistIds") as? List<*>)?.mapNotNull { it as? String }?.toMutableList()
                     ?: mutableListOf()
                 val isAdded = if (current.contains(destinationId)) {
                     current.remove(destinationId)
+                    transaction.delete(savedRef)
                     false
                 } else {
                     current.add(destinationId)
+                    if (destination?.id == destinationId) {
+                        transaction.set(savedRef, mapOf(
+                            "id" to destination.id, "name" to destination.name, "location" to destination.location,
+                            "country" to destination.country, "province" to destination.province,
+                            "latitude" to destination.latitude, "longitude" to destination.longitude,
+                            "categoryTags" to destination.categoryTags,
+                            "coverImage" to destination.coverImage?.takeUnless {
+                                it.contains("apiKey=", ignoreCase = true) || it.contains("api_key=", ignoreCase = true)
+                            }
+                        ))
+                    }
                     true
                 }
                 transaction.set(userRef, mapOf("wishlistIds" to current), SetOptions.merge())
                 isAdded
             }.await()
-            preferenceDataStore.saveUser(mapDocumentToUser(userRef.get().await(), uid))
+            preferenceDataStore.saveUser(readOwnIdentity(mapDocumentToUser(userRef.get().await(), uid)))
             emit(NetworkResult.Success(added))
         } catch (e: Exception) {
             emit(NetworkResult.Error(e.message ?: "Loi"))
@@ -516,36 +442,29 @@ class AuthRepositoryImpl @Inject constructor(
         address: String
     ): Flow<NetworkResult<User>> = flow {
         emit(NetworkResult.Loading)
-        val current = preferenceDataStore.currentUser.first() ?: getCurrentUser()
-        if (current == null) {
-            emit(NetworkResult.Error("Người dùng chưa đăng nhập"))
-            return@flow
-        }
-
-        val updatedUser = current.copy(
-            cccdNumber = cccdNumber,
-            cccdFullName = fullName,
-            cccdDob = dob,
-            cccdGender = gender,
-            cccdAddress = address,
-            cccdReadAt = System.currentTimeMillis(),
-            isCccdChipRead = false
-        )
-
         try {
-            usersRef.document(current.uid).set(updatedUser, SetOptions.merge()).await()
-            // Remove data no longer needed by the simplified CCCD-reading flow.
-            usersRef.document(current.uid).update(
-                mapOf(
-                    "cccdPhotoBase64" to FieldValue.delete(),
-                    "isCccdVerified" to FieldValue.delete()
-                )
-            ).await()
-            preferenceDataStore.saveUser(updatedUser)
-            emit(NetworkResult.Success(updatedUser))
-        } catch (e: Exception) {
-            preferenceDataStore.saveUser(updatedUser)
-            emit(NetworkResult.Success(updatedUser))
+            val user = getCurrentUser() ?: error("Bạn cần đăng nhập lại.")
+            val fields = mapOf(
+                "cccdNumber" to cccdNumber, "cccdFullName" to fullName, "cccdDob" to dob,
+                "cccdGender" to gender, "cccdAddress" to address, "cccdReadAt" to System.currentTimeMillis()
+            )
+            require(cccdNumber.matches(Regex("[0-9]{12}")) && fullName.isNotBlank()) { "Dữ liệu QR không hợp lệ." }
+            val updated = withTimeoutOrNull(15_000) {
+                firestore.batch().apply {
+                    set(identity(user.uid), fields)
+                    val legacyFields = (fields.keys + listOf("isCccdChipRead", "cccdPhotoBase64", "isCccdVerified"))
+                        .associateWith { FieldValue.delete() }
+                    update(usersRef.document(user.uid), legacyFields)
+                }.commit().await()
+                readIdentity(user, identity(user.uid).get().await())
+            } ?: error("Chưa xác nhận lưu QR trên máy chủ. Kiểm tra kết nối rồi mở lại hồ sơ.")
+            check(firebaseAuth.currentUser?.uid == user.uid) { "Phiên đăng nhập đã thay đổi." }
+            preferenceDataStore.saveUser(updated)
+            emit(NetworkResult.Success(updated))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            emit(NetworkResult.Error(error.message ?: "Chưa lưu được dữ liệu QR.", error))
         }
     }
 }

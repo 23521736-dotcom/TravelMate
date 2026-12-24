@@ -42,6 +42,7 @@ fun MainContainer(
     onEditProfileClick: () -> Unit,
     onWishlistClick: () -> Unit,
     onMyReviewsClick: () -> Unit,
+    onPhotoLibraryClick: () -> Unit = {},
     onAddExpenseClick: () -> Unit,
     onDestinationClick: (String) -> Unit,
     onNotificationsClick: () -> Unit,
@@ -49,16 +50,22 @@ fun MainContainer(
     onJoinTripClick: () -> Unit,
     onTripSectionClick: (String, Int, Int, Boolean) -> Unit,
     onTripExpenseClick: (String) -> Unit,
+    onExpenseEditClick: (String, String?) -> Unit = { _, _ -> },
     authViewModel: AuthViewModel = hiltViewModel()
 ) {
     var selectedScreen by rememberSaveable { mutableStateOf<String>(NavItem.Home.route) }
     val screenStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     var isChatVisible by remember { mutableStateOf(false) }
     
+    val config = androidx.compose.ui.platform.LocalConfiguration.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val dragWidth = with(density) { (config.screenWidthDp.dp - 88.dp).toPx().coerceAtLeast(0f) }
+    val dragHeight = with(density) { (config.screenHeightDp.dp - 220.dp).toPx().coerceAtLeast(0f) }
     // FAB position state
-    var offsetX by remember { mutableStateOf(0f) }
-    var offsetY by remember { mutableStateOf(0f) }
+    var offsetX by rememberSaveable { mutableStateOf(0f) }
+    var offsetY by rememberSaveable { mutableStateOf(0f) }
 
+    LaunchedEffect(dragWidth, dragHeight) { offsetX = offsetX.coerceIn(-dragWidth, 0f); offsetY = offsetY.coerceIn(-dragHeight, 0f) }
     Scaffold(
         bottomBar = {
             NavigationBar(
@@ -101,8 +108,8 @@ fun MainContainer(
                     .pointerInput(Unit) {
                         detectDragGestures { change, dragAmount ->
                             change.consume()
-                            offsetX += dragAmount.x
-                            offsetY += dragAmount.y
+                            offsetX = (offsetX + dragAmount.x).coerceIn(-dragWidth, 0f)
+                            offsetY = (offsetY + dragAmount.y).coerceIn(-dragHeight, 0f)
                         }
                     }
             ) {
@@ -136,12 +143,13 @@ fun MainContainer(
                         onJoinTripClick = onJoinTripClick,
                         onTripClick = onTripClick
                     )
-                    NavItem.Expense.route -> ExpenseScreen(onAddExpenseClick = { onAddExpenseClick() })
+                    NavItem.Expense.route -> ExpenseScreen(onAddExpenseClick = onAddExpenseClick, onExpenseClick = onExpenseEditClick)
                     NavItem.Profile.route -> ProfileScreen(
                         onTripsClick = { selectedScreen = NavItem.Trips.route },
                         onEditProfileClick = onEditProfileClick,
                         onWishlistClick = onWishlistClick,
                         onMyReviewsClick = onMyReviewsClick,
+                        onPhotoLibraryClick = onPhotoLibraryClick,
                         onSettingsClick = onSettingsClick,
                         onLogoutClick = onLogoutClick,
                         viewModel = authViewModel

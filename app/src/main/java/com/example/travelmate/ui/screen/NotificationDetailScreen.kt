@@ -67,7 +67,11 @@ fun NotificationDetailScreen(
 
         if (notification == null) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = BluePrimary)
+                if (uiState.isDetailLoading) CircularProgressIndicator(color = BluePrimary)
+                else Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
+                    Text(uiState.detailError ?: "Thông báo không còn tồn tại.")
+                    TextButton(onClick = { viewModel.fetchNotificationDetail(notificationId) }) { Text("Thử lại") }
+                }
             }
         } else {
             Column(
@@ -115,9 +119,9 @@ fun NotificationDetailScreen(
 
                 Spacer(modifier = Modifier.weight(1f))
 
-                if (notification.tripId != null || notification.actionUrl != null) {
+                if (notification.tripId != null || notification.actionUrl != null || notification.type == "budget") {
                     Button(
-                        onClick = { onActionClick(notification.type, notification.tripId ?: notification.actionUrl) },
+                        onClick = { onActionClick(notification.type, notification.tripId ?: notification.actionUrl ?: "expenses") },
                         modifier = Modifier.fillMaxWidth().height(56.dp),
                         shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = BluePrimary)
@@ -125,7 +129,7 @@ fun NotificationDetailScreen(
                         Text(
                             text = when(notification.type) {
                                 "trip_start" -> "Xem chuyến đi"
-                                "budget" -> "Quản lý chi tiêu"
+                                "budget", "monthly_budget" -> "Quản lý chi tiêu"
                                 "explore", "promotion" -> "Khám phá ngay"
                                 "destination" -> "Xem địa điểm"
                                 else -> "Xem chi tiết"

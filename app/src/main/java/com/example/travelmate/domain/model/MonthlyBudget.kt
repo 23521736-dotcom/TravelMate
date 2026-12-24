@@ -9,5 +9,6 @@ data class MonthlyBudget(
     @get:PropertyName("month") @set:PropertyName("month") var month: String = "", // Format: "yyyy-MM"
     @get:PropertyName("amount") @set:PropertyName("amount") var amount: Double = 0.0,
     @get:PropertyName("thresholdPercent") @set:PropertyName("thresholdPercent") var thresholdPercent: Int = 80,
-    @get:PropertyName("hasNotifiedThreshold") @set:PropertyName("hasNotifiedThreshold") var hasNotifiedThreshold: Boolean = false
+    @get:PropertyName("hasNotifiedThreshold") @set:PropertyName("hasNotifiedThreshold") var hasNotifiedThreshold: Boolean = false,
+    var currency: String = "VND"
 )

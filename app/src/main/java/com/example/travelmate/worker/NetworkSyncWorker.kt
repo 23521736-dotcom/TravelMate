@@ -6,19 +6,25 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.example.travelmate.data.local.ExpenseDao
 import com.example.travelmate.data.local.ReviewDao
+import com.example.travelmate.data.local.ReviewEntity
 import com.example.travelmate.data.local.SyncStatus
 import com.example.travelmate.data.local.TripDao
 import com.example.travelmate.data.model.toDomainModel
+import com.example.travelmate.data.model.toEntity
 import com.example.travelmate.domain.model.Trip
-import com.example.travelmate.domain.model.TripMember
+import com.example.travelmate.domain.model.Expense
+import com.example.travelmate.data.model.TripEditConflict
+import com.example.travelmate.data.remote.FirestoreTripWrites
+import com.example.travelmate.data.remote.FirestoreExpenseWrites
+import com.example.travelmate.data.remote.SupabaseService
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.Json
 import com.example.travelmate.domain.repository.ReviewRepository
 import com.example.travelmate.domain.repository.TripRepository
 import com.example.travelmate.util.NetworkResult
-import com.google.firebase.firestore.FirebaseFirestore
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.tasks.await
 import java.io.File
 
 @HiltWorker
@@ -28,9 +34,12 @@ class NetworkSyncWorker @AssistedInject constructor(
     private val tripDao: TripDao,
     private val reviewDao: ReviewDao,
     private val expenseDao: ExpenseDao,
-    private val firestore: FirebaseFirestore,
+    private val tripWrites: FirestoreTripWrites,
+    private val expenseWrites: FirestoreExpenseWrites,
+    private val storage: SupabaseService,
     private val tripRepository: TripRepository,
-    private val reviewRepository: ReviewRepository
+    private val reviewRepository: ReviewRepository,
+    private val authRepository: com.example.travelmate.domain.repository.AuthRepository
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
@@ -38,181 +47,156 @@ class NetworkSyncWorker @AssistedInject constructor(
         var allSuccess = true
 
         try {
+            val activeUser = authRepository.getCurrentUser()?.uid ?: return Result.success()
 
-        // 1. Sync Trips
-        val pendingTrips = tripDao.getPendingSyncTrips()
-        for (tripEntity in pendingTrips) {
-            when (tripEntity.syncStatus) {
-                SyncStatus.PENDING_CREATE -> {
-                    val trip = tripEntity.toDomainModel()
-                    if (createTripRemotely(trip)) {
-                        tripDao.updateSyncStatus(trip.id, SyncStatus.SYNCED)
+            // 1. Sync Trips
+            val pendingTrips = tripDao.getPendingSyncTrips().filter { it.cachedForUserId == activeUser || (it.cachedForUserId.isBlank() && it.userId == activeUser) }
+            for (tripEntity in pendingTrips) {
+                if (authRepository.getCurrentUser()?.uid != activeUser) return Result.retry()
+                try {
+                    when (tripEntity.syncStatus) {
+                        SyncStatus.PENDING_CREATE -> tripWrites.create(
+                            tripEntity.toDomainModel(), activeUser,
+                            tripEntity.mutationBase?.let { Json.decodeFromString(Trip.serializer(), it) }
+                        )
+                        SyncStatus.PENDING_UPDATE -> {
+                            val base = tripEntity.mutationBase?.let { Json.decodeFromString(Trip.serializer(), it) }
+                                ?: throw TripEditConflict("Bản sửa cũ không có dữ liệu đối chiếu.")
+                            tripWrites.updateInfo(activeUser, base, tripEntity.toDomainModel())
+                        }
+                        SyncStatus.PENDING_DELETE -> tripRepository.deleteTripDataRemotely(tripEntity.id)
+                        else -> continue
+                    }
+                    if (tripEntity.syncStatus == SyncStatus.PENDING_DELETE) {
+                        tripDao.finishDeletion(tripEntity.id, tripEntity.mutationId)
+                        expenseDao.deleteExpensesWithTrip(tripEntity.id)
+                    } else {
+                        val server = tripWrites.confirmedTrip(tripEntity.id).toEntity(SyncStatus.SYNCED, activeUser)
+                        tripDao.confirmSavedTrip(tripEntity, server, Json.encodeToString(Trip.serializer(), tripEntity.toDomainModel()))
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (error.hasEditConflict()) {
+                        tripDao.finishMutation(tripEntity.id, tripEntity.mutationId, SyncStatus.CONFLICT)
                     } else {
                         allSuccess = false
+                        android.util.Log.w("NetworkSyncWorker", "Trip write pending", error)
                     }
                 }
-                SyncStatus.PENDING_UPDATE -> {
-                    val trip = tripEntity.toDomainModel()
-                    if (updateTripRemotely(trip)) {
-                        tripDao.updateSyncStatus(trip.id, SyncStatus.SYNCED)
-                    } else {
-                        allSuccess = false
-                    }
-                }
-                SyncStatus.PENDING_DELETE -> {
-                    if (deleteTripRemotely(tripEntity.id)) {
-                        tripDao.deleteTrip(tripEntity.id)
-                    } else {
-                        allSuccess = false
-                    }
-                }
-                else -> {}
             }
-        }
 
-        // 2. Sync Reviews
-        val pendingReviews = reviewDao.getPendingSyncReviews()
-        for (reviewEntity in pendingReviews) {
-            if (reviewEntity.syncStatus == SyncStatus.PENDING_CREATE) {
-                var uploadedUrls = reviewEntity.imageUrls.toMutableList()
-                var pendingUris = reviewEntity.localImageUris.toMutableList()
-                var uploadFailed = false
-                
-                for (localUri in reviewEntity.localImageUris) {
-                    try {
-                        val uri = android.net.Uri.parse(localUri)
-                        val bytes = applicationContext.contentResolver.openInputStream(uri)?.readBytes()
-                        if (bytes == null) {
+            // 2. Sync Reviews
+            val pendingReviews = reviewDao.getPendingSyncReviews().filter { it.userId == activeUser }
+            for (reviewEntity in pendingReviews) {
+                if (authRepository.getCurrentUser()?.uid != activeUser) return Result.retry()
+                if (reviewEntity.syncStatus == SyncStatus.PENDING_CREATE) {
+                    if (reviewRepository.isReviewDeleted(activeUser, reviewEntity.id)) {
+                        cleanupRemovedReview(reviewEntity)
+                        continue
+                    }
+                    var uploadedUrls = reviewEntity.imageUrls.toMutableList()
+                    var pendingUris = reviewEntity.localImageUris.toMutableList()
+                    var uploadFailed = false
+
+                    for (localUri in reviewEntity.localImageUris) {
+                        try {
+                            val uri = android.net.Uri.parse(localUri)
+                            val bytes = applicationContext.contentResolver.openInputStream(uri)?.readBytes()
+                            if (bytes == null) {
+                                uploadFailed = true
+                                break
+                            }
+                            val path = reviewUploadPath(reviewEntity, localUri)
+                            val uploadResult = tripRepository.uploadImage(path, bytes).first { it !is NetworkResult.Loading }
+                            if (uploadResult is NetworkResult.Success) {
+                                uploadedUrls.add(uploadResult.data)
+                                pendingUris.remove(localUri)
+                                // Persist after every upload: retries never create duplicate image uploads.
+                                reviewDao.updateUploadProgress(reviewEntity.id, uploadedUrls, pendingUris)
+                                deleteLocalUri(localUri)
+                            } else {
+                                uploadFailed = true
+                                break
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
                             uploadFailed = true
                             break
                         }
-                        val path = "reviews/${reviewEntity.destinationId}/${System.currentTimeMillis()}.jpg"
-                        val uploadResult = tripRepository.uploadImage(path, bytes).first { it !is NetworkResult.Loading }
-                        if (uploadResult is NetworkResult.Success) {
-                            uploadedUrls.add(uploadResult.data)
-                            pendingUris.remove(localUri)
-                            // Persist after every upload: retries never create duplicate image uploads.
-                            reviewDao.updateUploadProgress(reviewEntity.id, uploadedUrls, pendingUris)
-                            deleteLocalUri(localUri)
+                    }
+
+                    if (!uploadFailed) {
+                        val finalReview = reviewEntity.toDomainModel().copy(imageUrls = uploadedUrls)
+                        val result = reviewRepository.addReview(finalReview).first { it !is NetworkResult.Loading }
+                        if (result is NetworkResult.Success) {
+                            if (reviewRepository.isReviewDeleted(activeUser, reviewEntity.id)) {
+                                cleanupRemovedReview(reviewDao.getReview(reviewEntity.id) ?: reviewEntity)
+                            } else {
+                                reviewDao.markSynced(reviewEntity.id, uploadedUrls)
+                            }
+                        } else if (result is NetworkResult.Error && result.exception?.hasEditConflict() == true) {
+                            cleanupRemovedReview(reviewDao.getReview(reviewEntity.id) ?: reviewEntity)
                         } else {
-                            uploadFailed = true
-                            break
+                            allSuccess = false
                         }
-                    } catch (e: Exception) {
-                        uploadFailed = true
-                        break
-                    }
-                }
-                
-                if (!uploadFailed) {
-                    val finalReview = reviewEntity.toDomainModel().copy(imageUrls = uploadedUrls)
-                    val result = reviewRepository.addReview(finalReview).first { it !is NetworkResult.Loading }
-                    if (result is NetworkResult.Success) {
-                        reviewDao.markSynced(reviewEntity.id, uploadedUrls)
                     } else {
                         allSuccess = false
                     }
-                } else {
-                    allSuccess = false
                 }
             }
-        }
 
-        // 3. Sync Expenses
-        val pendingExpenses = expenseDao.getPendingSyncExpenses()
-        for (expenseEntity in pendingExpenses) {
-            when (expenseEntity.syncStatus) {
-                SyncStatus.PENDING_CREATE -> {
-                    val expense = expenseEntity.toDomainModel()
-                    if (upsertExpenseRemotely(expense)) {
-                        expenseDao.updateSyncStatus(expense.id, SyncStatus.SYNCED)
+            // 3. Sync Expenses
+            val pendingExpenses = expenseDao.getPendingSyncExpenses().filter { (it.pendingActorUid.ifBlank { it.userId }) == activeUser }
+            for (row in pendingExpenses) {
+                if (row.syncStatus == SyncStatus.CONFLICT) continue
+                if (authRepository.getCurrentUser()?.uid != activeUser) return Result.retry()
+                try {
+                    val draft = row.toDomainModel()
+                    val baseline = row.mutationBase?.let { Json.decodeFromString(Expense.serializer(), it) }
+                    expenseWrites.apply(draft, row.syncStatus, activeUser, baseline)
+                    if (row.syncStatus == SyncStatus.PENDING_DELETE) expenseDao.finishDeletion(row.id, row.mutationId)
+                    else {
+                        val confirmed = expenseWrites.confirmedExpense(row.id).toEntity().copy(cachedForUserId = activeUser)
+                        expenseDao.confirmSavedExpense(row, confirmed, Json.encodeToString(Expense.serializer(), draft))
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (error.hasEditConflict()) {
+                        expenseDao.finishMutation(row.id, row.mutationId, SyncStatus.CONFLICT)
                     } else {
                         allSuccess = false
+                        android.util.Log.w("NetworkSyncWorker", "Expense write pending", error)
                     }
                 }
-                SyncStatus.PENDING_UPDATE -> {
-                    val expense = expenseEntity.toDomainModel()
-                    if (upsertExpenseRemotely(expense)) {
-                        expenseDao.updateSyncStatus(expense.id, SyncStatus.SYNCED)
-                    } else {
-                        allSuccess = false
-                    }
-                }
-                SyncStatus.PENDING_DELETE -> {
-                    if (deleteExpenseRemotely(expenseEntity.id)) {
-                        expenseDao.deleteExpense(expenseEntity.id)
-                    } else {
-                        allSuccess = false
-                    }
-                }
-                else -> {}
             }
-        }
 
             android.util.Log.d("NetworkSyncWorker", "Offline sync completed. allSuccess=$allSuccess")
             return if (allSuccess) Result.success() else Result.retry()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             android.util.Log.e("NetworkSyncWorker", "Unexpected error while syncing", error)
             return Result.retry()
         }
     }
 
-    private suspend fun createTripRemotely(trip: Trip): Boolean = runCatching {
-        val usersRef = firestore.collection("users")
-        val userTripsRef = firestore.collection("userTrips")
-        val tripMembersRef = firestore.collection("tripMembers")
-        val userSnapshot = usersRef.document(trip.userId).get().await()
-        val member = TripMember(
-            userId = trip.userId,
-            tripId = trip.id,
-            role = TripMember.ROLE_OWNER,
-            status = TripMember.STATUS_JOINED,
-            userName = userSnapshot.getString("fullName")
-                ?: userSnapshot.getString("displayName")
-                ?: "Traveler",
-            userPhotoUrl = userSnapshot.getString("photoUrl")
-        )
-        firestore.batch().apply {
-            set(firestore.collection("trips").document(trip.id), trip)
-            set(tripMembersRef.document(trip.id).collection("members").document(trip.userId), member)
-            set(userTripsRef.document(trip.userId).collection("trips").document(trip.id), mapOf("tripId" to trip.id, "joinedAt" to System.currentTimeMillis()))
-            set(firestore.collection("inviteCodes").document(trip.inviteCode), mapOf("tripId" to trip.id))
-            set(firestore.collection("shareTokens").document(trip.shareToken), mapOf("tripId" to trip.id))
-        }.commit().await()
-    }.onFailure { android.util.Log.w("NetworkSyncWorker", "Trip create sync failed", it) }.isSuccess
+    private fun Throwable.hasEditConflict() = generateSequence(this) { it.cause }.any { it is TripEditConflict }
 
-    private suspend fun updateTripRemotely(trip: Trip): Boolean = runCatching {
-        firestore.collection("trips").document(trip.id).set(trip).await()
-    }.isSuccess
+    private suspend fun cleanupRemovedReview(row: ReviewEntity) {
+        val prefix = "reviews/${row.destinationId}/${row.id}/"
+        val completedUploads = row.imageUrls.mapNotNull(storage::pathOf).filter { it.startsWith(prefix) }
+        storage.deleteImages(completedUploads + row.localImageUris.map { reviewUploadPath(row, it) })
+        row.localImageUris.forEach(::deleteLocalUri)
+        reviewDao.deleteReview(row.id)
+    }
 
-    private suspend fun deleteTripRemotely(tripId: String): Boolean = runCatching {
-        val tripRef = firestore.collection("trips").document(tripId)
-        val trip = tripRef.get().await().toObject(Trip::class.java)
-        val members = firestore.collection("tripMembers").document(tripId).collection("members").get().await().documents
-        val expenses = firestore.collection("expenses").whereEqualTo("tripId", tripId).get().await().documents
-        val logs = firestore.collection("tripLogs").document(tripId).collection("logs").get().await().documents
-        firestore.batch().apply {
-            if (trip != null) {
-                if (trip.inviteCode.isNotEmpty()) delete(firestore.collection("inviteCodes").document(trip.inviteCode))
-                if (trip.shareToken.isNotEmpty()) delete(firestore.collection("shareTokens").document(trip.shareToken))
-            }
-            members.forEach { member ->
-                delete(firestore.collection("userTrips").document(member.id).collection("trips").document(tripId))
-                delete(member.reference)
-            }
-            expenses.forEach { delete(it.reference) }
-            logs.forEach { delete(it.reference) }
-            delete(tripRef)
-        }.commit().await()
-    }.isSuccess
-
-    private suspend fun upsertExpenseRemotely(expense: com.example.travelmate.domain.model.Expense): Boolean = runCatching {
-        firestore.collection("expenses").document(expense.id).set(expense).await()
-    }.isSuccess
-
-    private suspend fun deleteExpenseRemotely(expenseId: String): Boolean = runCatching {
-        firestore.collection("expenses").document(expenseId).delete().await()
-    }.isSuccess
+    private fun reviewUploadPath(row: ReviewEntity, uri: String): String {
+        val name = java.util.UUID.nameUUIDFromBytes(uri.toByteArray())
+        return "reviews/${row.destinationId}/${row.id}/$name.jpg"
+    }
 
     private fun deleteLocalUri(uriString: String) {
         val uri = android.net.Uri.parse(uriString)

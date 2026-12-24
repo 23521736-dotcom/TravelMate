@@ -1,6 +1,7 @@
 package com.example.travelmate.data.local
 
 import androidx.room.Entity
+import androidx.room.ColumnInfo
 import androidx.room.PrimaryKey
 
 @Entity(tableName = "expenses")
@@ -16,5 +17,9 @@ data class ExpenseEntity(
     val activityId: String?,
 
     // Offline Sync flags
-    val syncStatus: SyncStatus = SyncStatus.SYNCED
+    val syncStatus: SyncStatus = SyncStatus.SYNCED,
+    @ColumnInfo(defaultValue = "''") val mutationId: String = "",
+    @ColumnInfo(defaultValue = "''") val pendingActorUid: String = "",
+    @ColumnInfo(defaultValue = "''") val cachedForUserId: String = "",
+    val mutationBase: String? = null
 )

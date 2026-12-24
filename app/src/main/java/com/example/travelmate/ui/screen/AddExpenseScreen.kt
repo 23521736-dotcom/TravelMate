@@ -13,6 +13,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,6 +37,7 @@ import androidx.compose.foundation.lazy.items
 @Composable
 fun AddExpenseScreen(
     tripId: String?,
+    expenseId: String? = null,
     onBackClick: () -> Unit,
     onSaveClick: () -> Unit,
     viewModel: AddExpenseViewModel = hiltViewModel(),
@@ -61,14 +63,29 @@ fun AddExpenseScreen(
             role == com.example.travelmate.domain.model.TripMember.ROLE_EDITOR
         }
     }
-    var amount by remember { mutableStateOf("0") }
-    var selectedCurrency by remember { mutableStateOf("VND") }
-    var selectedCategory by remember { mutableStateOf("Food") }
-    var description by remember { mutableStateOf("") }
+    var amount by rememberSaveable(tripId, expenseId) { mutableStateOf("0") }
+    var currencyOverride by rememberSaveable(tripId) { mutableStateOf<String?>(null) }
+    val selectedCurrency = (currencyOverride ?: tripDetailState.trip?.currency ?: "VND").trim().uppercase()
+    var selectedCategory by rememberSaveable(tripId) { mutableStateOf("Food") }
+    var description by rememberSaveable(tripId) { mutableStateOf("") }
     
     val dateFormatter = remember { SimpleDateFormat("dd/MM/yyyy", Locale.US) }
-    var dateInMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var dateInMillis by rememberSaveable(tripId) { mutableLongStateOf(System.currentTimeMillis()) }
     var showDatePicker by remember { mutableStateOf(false) }
+
+    var initialized by rememberSaveable(tripId, expenseId) { mutableStateOf(false) }
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(expenseId) { expenseId?.let { viewModel.loadExpense(it, tripId) } }
+    LaunchedEffect(uiState.editingExpense?.id) {
+        if (!initialized) uiState.editingExpense?.let {
+            amount = it.amount.toString(); currencyOverride = it.currency; selectedCategory = it.category
+            description = it.description; dateInMillis = it.date; initialized = true
+        }
+    }
+    if (confirmDelete) AlertDialog(onDismissRequest = { confirmDelete = false }, title = { Text("Xóa khoản chi?") },
+        text = { Text("Khoản chi sẽ bị xóa khỏi danh sách và ngân sách liên quan.") },
+        confirmButton = { TextButton(onClick = { confirmDelete = false; viewModel.deleteExpense() }) { Text("Xóa") } },
+        dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Hủy") } })
 
     val suggestionsMap = mapOf(
         "Food" to listOf("Ăn trưa", "Ăn tối", "Cà phê", "Trà sữa", "Bữa phụ"),
@@ -122,11 +139,11 @@ fun AddExpenseScreen(
             ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface)
             }
-            Text(text = "Thêm chi tiêu", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+            Text(text = if (expenseId == null) "Thêm chi tiêu" else "Sửa chi tiêu", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
             Button(
                 onClick = { 
                     keyboardController?.hide()
-                    viewModel.addExpense(tripId, amount, selectedCurrency, selectedCategory, description, dateFormatter.format(Date(dateInMillis)))
+                    viewModel.addExpense(tripId, amount, selectedCurrency, selectedCategory, description, dateFormatter.format(Date(dateInMillis)), expenseId)
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = OrangePrimary),
                 shape = RoundedCornerShape(12.dp),
@@ -137,7 +154,7 @@ fun AddExpenseScreen(
         }
 
         // Amount Section
-        // ... (keep amount section as is, maybe tweak quick buttons)
+
         Surface(
             modifier = Modifier.padding(20.dp).fillMaxWidth(),
             color = MaterialTheme.colorScheme.surface,
@@ -151,13 +168,13 @@ fun AddExpenseScreen(
                 Text(text = "SỐ TIỀN", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = GrayText)
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(text = if (selectedCurrency == "VND") "₫" else "$", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = GrayText)
+                    Text(text = when (selectedCurrency) { "VND" -> "₫"; "USD" -> "$"; "EUR" -> "€"; "THB" -> "฿"; "SGD" -> "S$"; else -> selectedCurrency }, fontSize = 32.sp, fontWeight = FontWeight.Bold, color = GrayText)
                     Spacer(modifier = Modifier.width(8.dp))
                     TextField(
                         value = amount,
-                        onValueChange = { if (it.all { char -> char.isDigit() }) amount = it },
+                        onValueChange = { if (it.matches(Regex("[0-9]*([.,][0-9]*)?"))) amount = it },
                         textStyle = LocalTextStyle.current.copy(fontSize = 42.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurface),
-                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal),
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = Color.Transparent,
                             unfocusedContainerColor = Color.Transparent,
@@ -175,7 +192,7 @@ fun AddExpenseScreen(
                     listOf("VND", "USD", "EUR", "THB", "SGD").forEach { curr ->
                         val isSel = curr == selectedCurrency
                         Surface(
-                            onClick = { selectedCurrency = curr },
+                            onClick = { currencyOverride = curr },
                             shape = RoundedCornerShape(16.dp),
                             color = if (isSel) OrangePrimary else MaterialTheme.colorScheme.surface,
                             border = if (!isSel) androidx.compose.foundation.BorderStroke(1.dp, GrayBorder.copy(alpha = 0.5f)) else null
@@ -195,16 +212,10 @@ fun AddExpenseScreen(
 
                 // Quick Amount Buttons
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("50K", "100K", "200K", "500K", "1M", "2M").forEach { label ->
-                        val value = when(label) {
-                            "50K" -> "50000"
-                            "100K" -> "100000"
-                            "200K" -> "200000"
-                            "500K" -> "500000"
-                            "1M" -> "1000000"
-                            "2M" -> "2000000"
-                            else -> "0"
-                        }
+                    val quickAmounts = if (selectedCurrency == "VND")
+                        listOf("50K" to "50000", "100K" to "100000", "200K" to "200000", "500K" to "500000", "1M" to "1000000", "2M" to "2000000")
+                    else listOf("5", "10", "20", "50", "100", "200").map { it to it }
+                    quickAmounts.forEach { (label, value) ->
                         Surface(
                             onClick = { amount = value },
                             shape = RoundedCornerShape(16.dp),
@@ -326,6 +337,10 @@ fun AddExpenseScreen(
                 )
             )
 
+            if (expenseId != null && canEdit && uiState.editingExpense != null) TextButton(
+                onClick = { confirmDelete = true }, enabled = !uiState.isLoading,
+                modifier = Modifier.fillMaxWidth()) { Text("Xóa khoản chi", color = MaterialTheme.colorScheme.error) }
+            if (uiState.isLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (uiState.error != null) {
                 Text(text = uiState.error!!, color = Color.Red, fontSize = 12.sp, modifier = Modifier.padding(top = 12.dp))
             }
@@ -344,7 +359,7 @@ fun AddExpenseScreen(
             Button(
                 onClick = { 
                     keyboardController?.hide()
-                    viewModel.addExpense(tripId, amount, selectedCurrency, selectedCategory, description, dateFormatter.format(Date(dateInMillis)))
+                    viewModel.addExpense(tripId, amount, selectedCurrency, selectedCategory, description, dateFormatter.format(Date(dateInMillis)), expenseId)
                 },
                 modifier = Modifier.fillMaxWidth().height(58.dp),
                 shape = RoundedCornerShape(16.dp),

@@ -45,8 +45,11 @@ class StayViewModel @Inject constructor(
     private var observeJob: Job? = null
     private var contextJob: Job? = null
 
-    fun observe(tripId: String) {
-        if (observeJob?.isActive == true) return
+    private var observedTrip: String? = null
+    fun observe(tripId: String, force: Boolean = false) {
+        if (observeJob?.isActive == true && observedTrip == tripId && !force) return
+        observeJob?.cancel()
+        observedTrip = tripId
         observeJob = viewModelScope.launch {
             stayRepository.observeStays(tripId).collect { result ->
                 when (result) {
@@ -87,6 +90,7 @@ class StayViewModel @Inject constructor(
     }
 
     fun saveShortlist(guests: Int, rooms: Int, notes: String, onDone: (Boolean) -> Unit) = viewModelScope.launch {
+        if (_uiState.value.isSaving) return@launch
         val trip = _uiState.value.trip
         val hotel = _uiState.value.hotel?.hotel
         if (trip == null || hotel == null) {
@@ -136,6 +140,22 @@ class StayViewModel @Inject constructor(
                 }
                 is NetworkResult.Loading -> _uiState.update { it.copy(isSaving = true) }
             }
+        }
+    }
+
+    fun update(stay: Stay, onDone: () -> Unit) {
+        if (_uiState.value.isSaving) return
+        _uiState.update { it.copy(isSaving = true, error = null) }
+        viewModelScope.launch {
+            try {
+                when (val result = stayRepository.saveStay(stay).first { it !is NetworkResult.Loading }) {
+                    is NetworkResult.Success -> { _uiState.update { it.copy(stays = it.stays.map { row -> if (row.id == stay.id) result.data else row }) }; onDone() }
+                    is NetworkResult.Error -> _uiState.update { it.copy(error = result.message) }
+                    else -> Unit
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { _uiState.update { it.copy(error = e.message ?: "Không lưu được chỗ ở.") } }
+            finally { _uiState.update { it.copy(isSaving = false) } }
         }
     }
 

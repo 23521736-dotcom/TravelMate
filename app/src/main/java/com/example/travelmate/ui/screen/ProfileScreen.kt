@@ -39,6 +39,7 @@ fun ProfileScreen(
     onEditProfileClick: () -> Unit,
     onWishlistClick: () -> Unit,
     onMyReviewsClick: () -> Unit,
+    onPhotoLibraryClick: () -> Unit = {},
     onSettingsClick: () -> Unit,
     onLogoutClick: () -> Unit,
     viewModel: AuthViewModel = hiltViewModel(),
@@ -272,6 +273,7 @@ fun ProfileScreen(
                 showChangePasswordDialog = true
             })
             MenuItem(icon = Icons.Default.Favorite, title = "Danh sách yêu thích", onClick = onWishlistClick)
+            MenuItem(icon = Icons.Default.PhotoLibrary, title = "Thư viện ảnh", onClick = onPhotoLibraryClick)
             MenuItem(icon = Icons.Default.RateReview, title = "Đánh giá của tôi", onClick = onMyReviewsClick)
             MenuItem(icon = Icons.Default.Settings, title = "Cài đặt", onClick = onSettingsClick)
             MenuItem(icon = Icons.Default.Logout, title = "Đăng xuất", onClick = {

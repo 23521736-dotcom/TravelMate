@@ -7,6 +7,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -17,6 +20,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import com.example.travelmate.ui.screen.*
 import com.example.travelmate.ui.viewmodel.AuthViewModel
 import com.example.travelmate.ui.viewmodel.StayViewModel
+import kotlinx.coroutines.flow.first
 
 @Composable
 fun NavGraph(
@@ -25,6 +29,7 @@ fun NavGraph(
     authViewModel: AuthViewModel
 ) {
     val authUiState by authViewModel.uiState.collectAsState()
+    var lastAccount by rememberSaveable { mutableStateOf<String?>(null) }
 
     // Automatic Session Navigation Listener
     LaunchedEffect(authUiState.isCheckingSession, authUiState.user?.uid,
@@ -40,8 +45,10 @@ fun NavGraph(
                 else -> Screen.Login.route
             }
 
-            val currentRoute = navController.currentDestination?.route
-            if (currentRoute == null || currentRoute != targetRoute) {
+            val accountChanged = lastAccount != null && lastAccount != user?.uid
+            lastAccount = user?.uid
+            val currentRoute = navController.currentBackStackEntryFlow.first().destination.route
+            if (shouldNavigateForSession(currentRoute, targetRoute, accountChanged)) {
                 android.util.Log.d("NavGraph", "Navigating from $currentRoute to $targetRoute")
                 navController.navigate(targetRoute) {
                     popUpTo(0) { inclusive = true }
@@ -100,30 +107,14 @@ fun NavGraph(
                 SignUpScreen(
                     viewModel = authViewModel,
                     onBackClick = { navController.popBackStack() },
-                    onLoginClick = { navController.navigate(Screen.Login.route) },
-                    onSignUpComplete = { 
-                        // Stay on SignUpScreen to show OTP input
-                    }
+                    onLoginClick = { navController.navigate(Screen.Login.route) }
                 )
             }
             composable(Screen.ForgotPassword.route) {
                 ForgotPasswordScreen(
                     viewModel = authViewModel,
                     onBackClick = { navController.popBackStack() },
-                    onSendClick = { navController.navigate(Screen.Login.route) {
-                        popUpTo(Screen.ForgotPassword.route) { inclusive = true }
-                    } },
                     onLoginClick = { navController.navigate(Screen.Login.route) }
-                )
-            }
-            composable(Screen.EmailSent.route) {
-                EmailSentScreen(
-                    onBackClick = { navController.popBackStack() },
-                    onResendClick = { 
-                        authViewModel.uiState.value.user?.email?.let { email ->
-                            authViewModel.resendVerificationEmail(email)
-                        }
-                    }
                 )
             }
             composable(Screen.Main.route) {
@@ -136,12 +127,14 @@ fun NavGraph(
                     },
                     onPlanTripClick = { navController.navigate(Screen.PlanTrip.route) },
                     onTripSectionClick = { id, tab, day, map -> navController.navigate(Screen.TripDetail.createRoute(id, tab, day, map)) },
+                    onExpenseEditClick = { id, trip -> navController.navigate(Screen.AddExpense.createRoute(trip, id)) },
                     onTripExpenseClick = { id -> navController.navigate(Screen.AddExpense.createRoute(id)) },
                     onTripClick = { id -> 
                         navController.navigate(Screen.TripDetail.createRoute(id))
                     },
                     onEditProfileClick = { navController.navigate(Screen.EditProfile.route) },
                     onWishlistClick = { navController.navigate(Screen.Wishlist.route) },
+                    onPhotoLibraryClick = { navController.navigate(Screen.PhotoLibrary.createRoute()) },
                     onMyReviewsClick = { navController.navigate(Screen.MyReviews.route) },
                     onAddExpenseClick = { navController.navigate(Screen.AddExpense.createRoute()) },
                     onDestinationClick = { id -> 
@@ -171,6 +164,7 @@ fun NavGraph(
             composable(Screen.Settings.route) {
                 SettingsScreen(
                     onBackClick = { navController.popBackStack() },
+                    onSyncStatusClick = { navController.navigate(Screen.SyncStatus.route) },
                     onPolicyClick = { navController.navigate(Screen.Policy.route) }
                 )
             }
@@ -188,6 +182,7 @@ fun NavGraph(
             }
             composable(Screen.MyReviews.route) {
                 MyReviewsScreen(
+                    onEditClick = { review -> navController.navigate(Screen.WriteReview.createRoute(review.destinationId, review.id)) },
                     onBackClick = { navController.popBackStack() },
                     onDestinationClick = { id ->
                         navController.navigate(Screen.DestinationDetail.createRoute(id))
@@ -233,7 +228,10 @@ fun NavGraph(
                     onManageMembersClick = { navController.navigate(Screen.ManageMembers.createRoute(tripId)) },
                     onHistoryClick = { navController.navigate(Screen.TripHistory.createRoute(tripId)) },
                     onAddExpenseClick = { navController.navigate(Screen.AddExpense.createRoute(tripId)) },
+                    onEditExpenseClick = { id -> navController.navigate(Screen.AddExpense.createRoute(tripId, id)) },
                     onFindStayClick = { navController.navigate(Screen.StaySearch.createRoute(tripId)) },
+                    onPhotoLibraryClick = { navController.navigate(Screen.PhotoLibrary.createRoute(tripId)) },
+                    onViewDestination = { id -> navController.navigate(Screen.DestinationDetail.createRoute(id)) },
                     onDeleteTripSuccess = { navController.popBackStack(Screen.Main.route, false) }
                 )
             }
@@ -292,20 +290,26 @@ fun NavGraph(
                     onBackClick = { navController.popBackStack() }
                 )
             }
-            composable(
-                route = Screen.AddExpense.route,
-                arguments = listOf(navArgument("tripId") { 
-                    type = NavType.StringType
-                    nullable = true
-                    defaultValue = null
-                })
-            ) { backStackEntry ->
-                val tripId = backStackEntry.arguments?.getString("tripId")
-                AddExpenseScreen(
-                    tripId = tripId,
+            composable(Screen.PhotoLibrary.route, arguments = listOf(navArgument("tripId") { type = NavType.StringType; defaultValue = "" })) { entry ->
+                PhotoLibraryScreen(tripId = entry.arguments?.getString("tripId")?.takeIf { it.isNotBlank() },
                     onBackClick = { navController.popBackStack() },
-                    onSaveClick = { navController.popBackStack() }
-                )
+                    onOpenTrip = { id -> navController.navigate(Screen.TripDetail.createRoute(id, tab = 4)) })
+            }
+            composable(Screen.SyncStatus.route) {
+                SyncStatusScreen(onBack = { navController.popBackStack() }, onPhotos = { navController.navigate(Screen.PhotoLibrary.createRoute()) })
+            }
+            composable(Screen.ExpenseHistory.route) {
+                ExpenseScreen(onAddExpenseClick = { navController.navigate(Screen.AddExpense.createRoute()) },
+                    onBackClick = { navController.popBackStack() },
+                    onExpenseClick = { id, trip -> navController.navigate(Screen.AddExpense.createRoute(trip, id)) })
+            }
+            composable(Screen.AddExpense.route, arguments = listOf(
+                navArgument("tripId") { type = NavType.StringType; defaultValue = "" },
+                navArgument("expenseId") { type = NavType.StringType; defaultValue = "" }
+            )) { entry ->
+                AddExpenseScreen(tripId = entry.arguments?.getString("tripId")?.takeIf { it.isNotBlank() },
+                    expenseId = entry.arguments?.getString("expenseId")?.takeIf { it.isNotBlank() },
+                    onBackClick = { navController.popBackStack() }, onSaveClick = { navController.popBackStack() })
             }
             composable(
                 route = Screen.EditTrip.route,
@@ -353,7 +357,9 @@ fun NavGraph(
                     onActionClick = { type, id ->
                         if (id != null) {
                             when(type) {
-                                "trip_start", "budget", "role_change" -> navController.navigate(Screen.TripDetail.createRoute(id))
+                                "monthly_budget" -> navController.navigate(Screen.ExpenseHistory.route)
+                                "budget" -> if (id == "expenses") navController.navigate(Screen.ExpenseHistory.route) else navController.navigate(Screen.TripDetail.createRoute(id, tab = 3))
+                                "trip_start", "role_change" -> navController.navigate(Screen.TripDetail.createRoute(id))
                                 "destination" -> navController.navigate(Screen.DestinationDetail.createRoute(id))
                                 "explore", "promotion" -> {
                                     if (id.startsWith("landmark_")) {
@@ -370,10 +376,11 @@ fun NavGraph(
             }
             composable(
                 route = Screen.WriteReview.route,
-                arguments = listOf(navArgument("destinationId") { type = NavType.StringType })
+                arguments = listOf(navArgument("destinationId") { type = NavType.StringType }, navArgument("reviewId") { type = NavType.StringType; defaultValue = "" })
             ) { backStackEntry ->
                 val destinationId = backStackEntry.arguments?.getString("destinationId") ?: ""
                 WriteReviewScreen(
+                    reviewId = backStackEntry.arguments?.getString("reviewId")?.takeIf { it.isNotBlank() },
                     destinationId = destinationId,
                     onBackClick = { navController.popBackStack() },
                     onSuccess = { navController.popBackStack() }

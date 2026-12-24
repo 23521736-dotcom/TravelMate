@@ -58,6 +58,8 @@ class HotelStayViewModel @Inject constructor(
     }
 
     fun searchForTrip(tripId: String, radiusKm: Int = 3, forceRefresh: Boolean = false) {
+        if (!forceRefresh && state.value.trip?.id == tripId && state.value.error == null && query != null &&
+            ((query as? HotelSearchQuery.Nearby)?.radiusKm ?: radiusKm) == radiusKm) return
         val token = ++searchGeneration
         searchJob?.cancel(); rateGeneration++; rateJob?.cancel()
         searchJob = viewModelScope.launch {

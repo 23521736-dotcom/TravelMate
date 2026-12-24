@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import java.util.UUID
 import javax.inject.Inject
 
@@ -27,11 +28,8 @@ data class TripDetailUiState(
     val totalSpent: Double = 0.0,
     val logs: List<TripLog> = emptyList(),
     val isLoading: Boolean = false,
-    val error: String? = null,
-    val isUploadingGallery: Boolean = false,
-    val galleryUploadCompleted: Int = 0,
-    val galleryUploadTotal: Int = 0,
-    val galleryUploadMessage: String? = null
+    val isSaving: Boolean = false,
+    val error: String? = null
 )
 
 @HiltViewModel
@@ -49,6 +47,7 @@ class TripDetailViewModel @Inject constructor(
     private var expensesJob: Job? = null
     private var logsJob: Job? = null
     private var observedTripId: String? = null
+    private val pendingBudgetWarnings = mutableSetOf<String>()
 
     fun getTrip(id: String, forceRefresh: Boolean = false) {
         if (id == observedTripId && tripJob?.isActive == true && !forceRefresh) return
@@ -80,10 +79,12 @@ class TripDetailViewModel @Inject constructor(
                         }
                     }
                     is NetworkResult.Success -> {
-                        _uiState.update { it.copy(isLoading = false, trip = result.data, error = null) }
+                        _uiState.update { it.copy(isLoading = false, trip = result.data, error = null,
+                            totalSpent = tripBudgetSummary(result.data, it.expenses).spentInBudgetCurrency) }
                         if (membersJob?.isActive != true) fetchMembers(id)
                         if (expensesJob?.isActive != true) fetchExpenses(id)
                         if (logsJob?.isActive != true) fetchLogs(id)
+                        checkBudgetThreshold()
                     }
                     is NetworkResult.Error -> {
                         _uiState.update { it.copy(isLoading = false, error = result.message) }
@@ -119,9 +120,9 @@ class TripDetailViewModel @Inject constructor(
                 _uiState.update { it.copy(error = "Chưa tải được chi tiêu của chuyến đi.") }
             }.collect { result ->
                 if (result is NetworkResult.Success) {
-                    val totalInVnd = result.data.sumOf { convertToVnd(it.amount, it.currency) }
-                    _uiState.update { it.copy(expenses = result.data, totalSpent = totalInVnd) }
-                    checkBudgetThreshold(totalInVnd)
+                    _uiState.update { it.copy(expenses = result.data,
+                        totalSpent = tripBudgetSummary(it.trip, result.data).spentInBudgetCurrency) }
+                    checkBudgetThreshold()
                 } else if (result is NetworkResult.Error) {
                     _uiState.update { it.copy(error = result.message) }
                 }
@@ -141,6 +142,14 @@ class TripDetailViewModel @Inject constructor(
         }
     }
 
+    private suspend fun cleanupImage(tripId: String, url: String?) {
+        if (url.isNullOrBlank()) return
+        try { kotlinx.coroutines.withTimeout(25_000) { tripRepository.cleanupTripImage(tripId, url) } }
+        catch (e: kotlinx.coroutines.TimeoutCancellationException) { _uiState.update { it.copy(error = "Đã lưu thay đổi; ảnh cũ còn chờ dọn. Mở Thư viện ảnh để thử lại.") } }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { _uiState.update { it.copy(error = "Đã lưu thay đổi; chưa dọn xong ảnh cũ. Có thể thử lại trong Thư viện ảnh.") } }
+    }
+
     private fun logAction(action: String, details: String) {
         val tripId = _uiState.value.trip?.id ?: return
         viewModelScope.launch {
@@ -156,55 +165,56 @@ class TripDetailViewModel @Inject constructor(
         }
     }
 
-    private fun convertToVnd(amount: Double, currency: String): Double {
-        val rate = when (currency.uppercase()) {
-            "USD" -> 25400.0
-            "EUR" -> 27500.0
-            "SGD" -> 18800.0
-            "THB" -> 700.0
-            else -> 1.0
-        }
-        return amount * rate
-    }
-
-    private fun checkBudgetThreshold(totalSpent: Double) {
-        val trip = _uiState.value.trip ?: return
-        if (trip.budgetAmount > 0) {
-            val percentage = totalSpent / trip.budgetAmount
-            if (percentage >= 0.8) {
-                val notification = Notification(
-                    userId = trip.userId,
-                    title = "Cảnh báo ngân sách!",
-                    message = "Bạn đã chi tiêu hết ${(percentage * 100).toInt()}% ngân sách của chuyến đi ${trip.name}.",
-                    type = "budget"
-                )
-                viewModelScope.launch {
-                    notificationRepository.addNotification(notification).collect { }
-                }
+    private fun checkBudgetThreshold() {
+        val snapshot = _uiState.value
+        val trip = snapshot.trip ?: return
+        if (tripBudgetSummary(trip, snapshot.expenses).warningThreshold == null) return
+        viewModelScope.launch {
+            val uid = authRepository.getCurrentUser()?.uid
+            if (_uiState.value.trip != trip) return@launch
+            val notification = tripBudgetWarning(trip, snapshot.expenses, uid) ?: return@launch
+            if (!pendingBudgetWarnings.add(notification.id)) return@launch
+            try {
+                notificationRepository.addNotificationIfAbsent(notification)
+            } catch (cancelled: CancellationException) {
+                pendingBudgetWarnings.remove(notification.id)
+                throw cancelled
+            } catch (error: Exception) {
+                pendingBudgetWarnings.remove(notification.id)
+                android.util.Log.w("TripDetailVM", "Unable to save budget reminder", error)
             }
         }
     }
 
     fun saveActivity(dayIndex: Int, activity: TripActivity, imageBytes: ByteArray? = null) {
-        val tripId = _uiState.value.trip?.id ?: return
+        val trip = _uiState.value.trip ?: return
+        if (_uiState.value.isSaving) return
+        val oldImage = trip.itinerary.getOrNull(dayIndex)?.activities?.find { it.id == activity.id }?.imageUrl
+        _uiState.update { it.copy(isSaving = true, error = null) }
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
-            var finalActivity = activity
-            if (imageBytes != null) {
-                val path = "trips/$tripId/activities/${UUID.randomUUID()}.jpg"
-                tripRepository.uploadImage(path, imageBytes).collect { result ->
-                    if (result is NetworkResult.Success) finalActivity = finalActivity.copy(imageUrl = result.data)
+            try {
+                var finalActivity = activity
+                if (imageBytes != null) {
+                    val path = "trips/${trip.id}/activities/${UUID.randomUUID()}.jpg"
+                    when (val upload = tripRepository.uploadImage(path, imageBytes).first { it !is NetworkResult.Loading }) {
+                        is NetworkResult.Success -> finalActivity = activity.copy(imageUrl = upload.data)
+                        is NetworkResult.Error -> { _uiState.update { it.copy(error = upload.message) }; return@launch }
+                        else -> return@launch
+                    }
                 }
-            }
-            val flow = if (activity.id.isEmpty()) tripRepository.addActivity(tripId, dayIndex, finalActivity)
-                       else tripRepository.updateActivity(tripId, dayIndex, finalActivity)
-            flow.collect { result ->
-                if (result is NetworkResult.Error) _uiState.update { it.copy(isLoading = false, error = result.message) }
-                if (result is NetworkResult.Success) {
-                    logAction(if (activity.id.isEmpty()) TripLog.ACTION_ADD_ACTIVITY else TripLog.ACTION_EDIT_ACTIVITY, activity.title)
-                    _uiState.update { it.copy(isLoading = false) }
+                val result = (if (activity.id.isEmpty()) tripRepository.addActivity(trip.id, dayIndex, finalActivity)
+                    else tripRepository.updateActivity(trip.id, dayIndex, finalActivity)).first { it !is NetworkResult.Loading }
+                when (result) {
+                    is NetworkResult.Success -> {
+                        if (imageBytes != null && oldImage != finalActivity.imageUrl) cleanupImage(trip.id, oldImage)
+                        logAction(if (activity.id.isEmpty()) TripLog.ACTION_ADD_ACTIVITY else TripLog.ACTION_EDIT_ACTIVITY, activity.title)
+                    }
+                    is NetworkResult.Error -> _uiState.update { it.copy(error = result.message) }
+                    else -> Unit
                 }
-            }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { _uiState.update { it.copy(error = e.message ?: "Chưa lưu được hoạt động.") } }
+            finally { _uiState.update { it.copy(isSaving = false) } }
         }
     }
 
@@ -215,8 +225,9 @@ class TripDetailViewModel @Inject constructor(
             tripRepository.deleteActivity(trip.id, dayIndex, activityId).collect { result ->
                 if (result is NetworkResult.Success) {
                     logAction(TripLog.ACTION_DELETE_ACTIVITY, activity?.title ?: "Unknown")
+                    cleanupImage(trip.id, activity?.imageUrl)
                     getTrip(trip.id)
-                }
+                } else if (result is NetworkResult.Error) _uiState.update { it.copy(error = result.message) }
             }
         }
     }
@@ -226,6 +237,7 @@ class TripDetailViewModel @Inject constructor(
         viewModelScope.launch {
             tripRepository.toggleActivityDone(tripId, dayIndex, activityId).collect { result ->
                 if (result is NetworkResult.Success) getTrip(tripId)
+                else if (result is NetworkResult.Error) _uiState.update { it.copy(error = result.message) }
             }
         }
     }
@@ -236,38 +248,55 @@ class TripDetailViewModel @Inject constructor(
             tripRepository.deleteExpense(expenseId).collect { result ->
                 if (result is NetworkResult.Success) {
                     logAction(TripLog.ACTION_DELETE_EXPENSE, expense?.description ?: "Unknown")
-                }
+                } else if (result is NetworkResult.Error) _uiState.update { it.copy(error = result.message) }
             }
         }
     }
 
     fun updateTripCover(imageBytes: ByteArray) {
-        val tripId = _uiState.value.trip?.id ?: return
+        val trip = _uiState.value.trip ?: return
+        if (_uiState.value.isSaving) return
+        val oldImage = trip.coverImageUrl
+        _uiState.update { it.copy(isSaving = true, error = null) }
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
-            val path = "trips/$tripId/cover_${UUID.randomUUID()}.jpg"
-            tripRepository.uploadImage(path, imageBytes).collect { result ->
-                if (result is NetworkResult.Success) {
-                    val updatedTrip = _uiState.value.trip?.copy(coverImageUrl = result.data) ?: return@collect
-                    tripRepository.updateTrip(updatedTrip).collect { updateResult ->
-                        if (updateResult is NetworkResult.Success) {
-                            logAction(TripLog.ACTION_UPDATE_TRIP, "Đã cập nhật ảnh bìa")
-                            _uiState.update { it.copy(isLoading = false, trip = updatedTrip) }
+            try {
+                val path = "trips/${trip.id}/cover_${UUID.randomUUID()}.jpg"
+                when (val upload = tripRepository.uploadImage(path, imageBytes).first { it !is NetworkResult.Loading }) {
+                    is NetworkResult.Success -> {
+                        when (val saved = tripRepository.updateTripCover(trip.id, oldImage, upload.data).first { it !is NetworkResult.Loading }) {
+                            is NetworkResult.Success -> {
+                                logAction(TripLog.ACTION_UPDATE_TRIP, "Đã cập nhật ảnh bìa")
+                                cleanupImage(trip.id, oldImage)
+                            }
+                            is NetworkResult.Error -> {
+                                cleanupImage(trip.id, upload.data)
+                                _uiState.update { it.copy(error = saved.message) }
+                            }
+                            else -> Unit
                         }
                     }
+                    is NetworkResult.Error -> _uiState.update { it.copy(error = upload.message) }
+                    else -> Unit
                 }
-            }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { _uiState.update { it.copy(error = e.message ?: "Chưa đổi được ảnh bìa.") } }
+            finally { _uiState.update { it.copy(isSaving = false) } }
         }
     }
 
-    fun updateTrip(trip: Trip, onSuccess: () -> Unit) {
+    fun updateTrip(before: Trip, after: Trip, onSuccess: (SaveReceipt) -> Unit) {
+        if (_uiState.value.isSaving) return
+        _uiState.update { it.copy(isSaving = true, error = null) }
         viewModelScope.launch {
-            tripRepository.updateTrip(trip).collect { result ->
-                if (result is NetworkResult.Success) {
-                    logAction(TripLog.ACTION_UPDATE_TRIP, "Cập nhật thông tin chuyến đi")
-                    onSuccess()
+            try {
+                when (val result = tripRepository.updateTrip(before, after).first { it !is NetworkResult.Loading }) {
+                    is NetworkResult.Success -> onSuccess(result.data)
+                    is NetworkResult.Error -> _uiState.update { it.copy(error = result.message) }
+                    else -> Unit
                 }
-            }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { _uiState.update { it.copy(error = e.message ?: "Chưa lưu được chuyến đi.") } }
+            finally { _uiState.update { it.copy(isSaving = false) } }
         }
     }
 
@@ -351,99 +380,11 @@ class TripDetailViewModel @Inject constructor(
         }
     }
 
-    fun addPhotosWithUris(context: android.content.Context, uris: List<android.net.Uri>) {
-        val tripId = _uiState.value.trip?.id ?: return
-        if (uris.isEmpty()) return
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isUploadingGallery = true,
-                    galleryUploadCompleted = 0,
-                    galleryUploadTotal = uris.size,
-                    galleryUploadMessage = null
-                )
-            }
-            var successCount = 0
-            val failures = mutableListOf<String>()
-
-            uris.forEachIndexed { index, uri ->
-                android.util.Log.i("TripDetailVM", "Preparing gallery image ${index + 1}/${uris.size}: $uri")
-                val compressedBytes = com.example.travelmate.util.ImageCompressor.compressImageUri(
-                    context = context,
-                    uri = uri,
-                    maxDimension = 1200,
-                    quality = 80
-                )
-                if (compressedBytes == null) {
-                    failures += "Ảnh ${index + 1} không thể đọc hoặc nén"
-                } else {
-                    val path = "gallery/$tripId/${UUID.randomUUID()}.jpg"
-                    try {
-                        val uploadResult = tripRepository.uploadImage(path, compressedBytes)
-                            .first { it !is NetworkResult.Loading }
-                        
-                        if (uploadResult is NetworkResult.Success) {
-                            val photoUrl = uploadResult.data
-                            val addResult = tripRepository.addGalleryPhoto(tripId, photoUrl)
-                                .first { it !is NetworkResult.Loading }
-                            
-                            if (addResult is NetworkResult.Success) {
-                                successCount++
-                                // Do not wait for the Firestore snapshot listener before showing the image.
-                                _uiState.update { state ->
-                                    val currentTrip = state.trip
-                                    if (currentTrip == null || photoUrl in currentTrip.galleryUrls) state
-                                    else state.copy(trip = currentTrip.copy(galleryUrls = currentTrip.galleryUrls + photoUrl))
-                                }
-                            } else if (addResult is NetworkResult.Error) {
-                                failures += "Ảnh ${index + 1}: ${addResult.message}"
-                            }
-                        } else if (uploadResult is NetworkResult.Error) {
-                            failures += "Ảnh ${index + 1}: ${uploadResult.message}"
-                        }
-                    } catch (e: Exception) {
-                        android.util.Log.e("TripDetailVM", "Error uploading gallery photo ${index + 1}", e)
-                        failures += "Ảnh ${index + 1}: ${e.message ?: "lỗi tải lên"}"
-                    }
-                }
-
-                _uiState.update { it.copy(galleryUploadCompleted = index + 1) }
-            }
-
-            if (successCount > 0) {
-                logAction(TripLog.ACTION_UPDATE_TRIP, "Đã thêm $successCount ảnh vào bộ sưu tập")
-            }
-
-            val message = when {
-                successCount == uris.size -> "Đã tải lên $successCount ảnh."
-                successCount > 0 -> "Đã tải lên $successCount/${uris.size} ảnh. ${failures.firstOrNull().orEmpty()}"
-                else -> failures.firstOrNull() ?: "Không thể tải ảnh. Vui lòng thử lại."
-            }
-            _uiState.update {
-                it.copy(
-                    isUploadingGallery = false,
-                    galleryUploadMessage = message
-                )
-            }
-        }
-    }
-
-    fun deletePhoto(url: String) {
-        val tripId = _uiState.value.trip?.id ?: return
-        viewModelScope.launch {
-            tripRepository.deleteGalleryPhoto(tripId, url).collect { result ->
-                if (result is NetworkResult.Success) {
-                    logAction(TripLog.ACTION_UPDATE_TRIP, "Đã xóa ảnh khỏi bộ sưu tập")
-                    getTrip(tripId)
-                }
-            }
-        }
-    }
-
     fun deleteTrip(id: String, onSuccess: () -> Unit) {
         viewModelScope.launch {
             tripRepository.deleteTrip(id).collect { result ->
                 if (result is NetworkResult.Success) onSuccess()
+                else if (result is NetworkResult.Error) _uiState.update { it.copy(error = result.message) }
             }
         }
     }

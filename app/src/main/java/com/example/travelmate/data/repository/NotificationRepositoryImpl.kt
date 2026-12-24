@@ -6,6 +6,7 @@ import com.example.travelmate.util.NetworkResult
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
@@ -46,12 +47,14 @@ class NotificationRepositoryImpl @Inject constructor(
         }.await()
     }
 
-    override fun getUserNotifications(userId: String): Flow<NetworkResult<List<Notification>>> = callbackFlow {
-        android.util.Log.d("NotifRepo", "Fetching notifications for user: $userId")
+    override fun getUserNotifications(userId: String) = observeNotificationWindow(userId, 40)
+
+    override fun observeNotificationWindow(userId: String, limit: Int): Flow<NetworkResult<List<Notification>>> = callbackFlow {
         trySend(NetworkResult.Loading)
 
         val registration = userNotifications(userId)
             .orderBy("timestamp", Query.Direction.DESCENDING)
+            .orderBy(com.google.firebase.firestore.FieldPath.documentId(), Query.Direction.DESCENDING).limit(limit.toLong())
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     android.util.Log.e("NotifRepo", "Firestore error: ${error.message}")
@@ -88,29 +91,32 @@ class NotificationRepositoryImpl @Inject constructor(
         awaitClose()
     }
 
-    override fun markAllAsRead(userId: String): Flow<NetworkResult<Unit>> = callbackFlow {
-        trySend(NetworkResult.Loading)
-        userNotifications(userId).get()
-            .addOnSuccessListener { snapshot ->
-                val batch = firestore.batch()
-                snapshot.documents.forEach { doc ->
-                    batch.update(doc.reference, "isRead", true)
-                }
-                batch.commit()
-                    .addOnSuccessListener {
-                        trySend(NetworkResult.Success(Unit))
-                        close()
-                    }
-                    .addOnFailureListener { e ->
-                        trySend(NetworkResult.Error(e.message ?: "Failed to update notifications"))
-                        close()
-                    }
+    override suspend fun getNotification(userId: String, id: String): Notification? =
+        userNotifications(userId).document(id).get().await().let { it.toObject(Notification::class.java)?.copy(id = it.id) }
+
+    override suspend fun page(userId: String, after: Notification, limit: Int): List<Notification> =
+        userNotifications(userId).orderBy("timestamp", Query.Direction.DESCENDING)
+            .orderBy(com.google.firebase.firestore.FieldPath.documentId(), Query.Direction.DESCENDING)
+            .startAfter(after.timestamp, after.id).limit(limit.coerceIn(1, 100).toLong()).get().await().documents
+            .mapNotNull { it.toObject(Notification::class.java)?.copy(id = it.id) }
+
+    override suspend fun delete(userId: String, ids: List<String>) {
+        require(ids.all { it.isNotBlank() && '/' !in it })
+        ids.distinct().chunked(400).forEach { group ->
+            firestore.batch().apply { group.forEach { delete(userNotifications(userId).document(it)) } }.commit().await()
+        }
+    }
+
+    override fun markAllAsRead(userId: String): Flow<NetworkResult<Unit>> = flow {
+        emit(NetworkResult.Loading)
+        try {
+            val unread = userNotifications(userId).whereEqualTo("isRead", false).get().await()
+            unread.documents.chunked(400).forEach { group ->
+                firestore.batch().apply { group.forEach { update(it.reference, "isRead", true) } }.commit().await()
             }
-            .addOnFailureListener { e ->
-                trySend(NetworkResult.Error(e.message ?: "Failed to fetch notifications"))
-                close()
-            }
-        awaitClose()
+            emit(NetworkResult.Success(Unit))
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { emit(NetworkResult.Error("Chưa đánh dấu đã đọc được tất cả thông báo.", e)) }
     }
 
     override fun addNotification(notification: Notification): Flow<NetworkResult<Unit>> = callbackFlow {

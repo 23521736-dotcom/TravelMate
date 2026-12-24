@@ -31,13 +31,14 @@ class DatabaseMigrationTest {
     }
 
     @Test
-    fun migrateVersions2Through6To7_preservesDataAndValidatesSchema() {
+    fun migrateVersions2Through7To8_preservesDataAndValidatesSchema() {
         val fixtures = listOf(
             Fixture("v2", 2),
             Fixture("v3", 3),
             Fixture("v4", 4),
             Fixture("v5_current", 5),
             Fixture("v6", 6),
+            Fixture("v7", 7),
             Fixture("v5_legacy_default", 5, legacyV5Default = true)
         )
 
@@ -52,13 +53,14 @@ class DatabaseMigrationTest {
                     DatabaseMigrations.MIGRATION_3_4,
                     DatabaseMigrations.MIGRATION_4_5,
                     DatabaseMigrations.MIGRATION_5_6,
-                    DatabaseMigrations.MIGRATION_6_7
+                    DatabaseMigrations.MIGRATION_6_7,
+                    DatabaseMigrations.MIGRATION_7_8
                 )
                 .allowMainThreadQueries()
                 .build()
 
             val database = room.openHelper.writableDatabase
-            assertEquals(7, database.query("PRAGMA user_version").use { cursor ->
+            assertEquals(8, database.query("PRAGMA user_version").use { cursor ->
                 cursor.moveToFirst()
                 cursor.getInt(0)
             })
@@ -96,6 +98,7 @@ class DatabaseMigrationTest {
             if (targetVersion >= 5) DatabaseMigrations.MIGRATION_4_5.migrate(database)
             if (legacyV5Default) rebuildDestinationsWithLegacyDefault(database)
             if (targetVersion >= 6) DatabaseMigrations.MIGRATION_5_6.migrate(database)
+            if (targetVersion >= 7) DatabaseMigrations.MIGRATION_6_7.migrate(database)
             database.execSQL("PRAGMA user_version = $targetVersion")
         }
     }

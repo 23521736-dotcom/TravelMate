@@ -66,6 +66,27 @@ object ImageCompressor {
                 }
             }
 
+            // Camera JPEGs often store orientation in EXIF rather than rotating their pixels.
+            val orientation = runCatching {
+                context.contentResolver.openInputStream(uri)?.use {
+                    android.media.ExifInterface(it).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)
+                } ?: 1
+            }.getOrDefault(1)
+            val matrix = android.graphics.Matrix().apply {
+                when (orientation) {
+                    2 -> postScale(-1f, 1f)
+                    3 -> postRotate(180f)
+                    4 -> postScale(1f, -1f)
+                    5 -> { postRotate(90f); postScale(-1f, 1f) }
+                    6 -> postRotate(90f)
+                    7 -> { postRotate(-90f); postScale(-1f, 1f) }
+                    8 -> postRotate(-90f)
+                }
+            }
+            if (!matrix.isIdentity) {
+                val corrected = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+                if (corrected != bitmap) { bitmap.recycle(); bitmap = corrected }
+            }
             // 5. Compress to JPEG byte array
             val outputStream = ByteArrayOutputStream()
             bitmap.compress(Bitmap.CompressFormat.JPEG, quality, outputStream)
@@ -76,6 +97,8 @@ object ImageCompressor {
             bitmap.recycle()
 
             bytes
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("ImageCompressor", "Error compressing image: ${e.message}", e)
             null

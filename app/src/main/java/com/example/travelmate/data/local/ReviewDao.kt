@@ -7,6 +7,9 @@ import androidx.room.Query
 
 @Dao
 interface ReviewDao {
+    @Query("SELECT * FROM reviews WHERE id = :id")
+    fun getReview(id: String): ReviewEntity?
+
     @Query("SELECT * FROM reviews WHERE destinationId = :destinationId ORDER BY createdAt DESC")
     fun getReviewsForDestination(destinationId: String): List<ReviewEntity>
 
@@ -38,4 +41,7 @@ interface ReviewDao {
 
     @Query("DELETE FROM reviews WHERE id = :reviewId")
     fun deleteReview(reviewId: String)
+
+    @Query("DELETE FROM reviews WHERE id = :reviewId AND syncStatus = 'SYNCED'")
+    fun deleteSyncedReview(reviewId: String)
 }

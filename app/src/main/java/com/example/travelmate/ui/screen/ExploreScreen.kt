@@ -63,7 +63,7 @@ fun ExploreScreen(
     }
 
     val categories = uiState.categories
-    val recentSearches = listOf("Da Lat flowers", "Hanoi street food", "Sa Pa trekking")
+    val recentSearches = uiState.recentSearches
 
     // Single unified search results list
     val searchResults = remember(uiState.geoapifyDestinations, uiState.filteredDestinations, uiState.searchQuery) {
@@ -167,6 +167,8 @@ fun ExploreScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 20.dp)
         ) {
+            item { Text("Bộ lọc danh mục áp dụng cho địa điểm trong ứng dụng. Kết quả tìm trực tuyến theo từ khóa.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) }
+            uiState.error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(20.dp)) } }
             // Show Categories and Recent Searches only when search query is empty
             if (uiState.searchQuery.isEmpty()) {
                 item {
@@ -200,8 +202,13 @@ fun ExploreScreen(
                     Column(modifier = Modifier.padding(horizontal = 20.dp)) {
                         Text(text = "Tìm kiếm gần đây", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface)
                         Spacer(modifier = Modifier.height(12.dp))
+                        if (recentSearches.isEmpty()) Text("Chưa có tìm kiếm gần đây", color = GrayText)
+                        else TextButton(onClick = viewModel::clearRecent) { Text("Xóa lịch sử tìm kiếm") }
                         recentSearches.forEach { search ->
-                            RecentSearchItem(text = search)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.weight(1f).clickable { viewModel.onSearchQueryChange(search) }) { RecentSearchItem(text = search) }
+                                IconButton(onClick = { viewModel.removeRecent(search) }) { Icon(Icons.Default.Close, "Xóa tìm kiếm gần đây") }
+                            }
                         }
                     }
                 }
@@ -227,8 +234,8 @@ fun ExploreScreen(
                         PopularDestinationCard(
                             destination = destination,
                             isWishlisted = wishlistIds.contains(destination.id),
-                            onWishlistToggle = { authViewModel.toggleWishlist(destination.id) },
-                            onClick = { onDestinationClick(destination.id) }
+                            onWishlistToggle = { authViewModel.toggleWishlist(destination) },
+                            onClick = { viewModel.rememberSearch(); onDestinationClick(destination.id) }
                         )
                     }
                 }
@@ -275,8 +282,8 @@ fun ExploreScreen(
                         PopularDestinationCard(
                             destination = destination,
                             isWishlisted = wishlistIds.contains(destination.id),
-                            onWishlistToggle = { authViewModel.toggleWishlist(destination.id) },
-                            onClick = { onDestinationClick(destination.id) }
+                            onWishlistToggle = { authViewModel.toggleWishlist(destination) },
+                            onClick = { viewModel.rememberSearch(); onDestinationClick(destination.id) }
                         )
                     }
                 }

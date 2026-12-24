@@ -25,9 +25,13 @@ sealed class Screen(val route: String) {
     object SaveStay : Screen("save_stay/{tripId}/{placeId}") {
         fun createRoute(tripId: String, placeId: String) = "save_stay/$tripId/$placeId"
     }
-    object AddExpense : Screen("add_expense?tripId={tripId}") {
-        fun createRoute(tripId: String? = null) = if (tripId != null) "add_expense?tripId=$tripId" else "add_expense"
+    object AddExpense : Screen("add_expense?tripId={tripId}&expenseId={expenseId}") {
+        fun createRoute(tripId: String? = null, expenseId: String? = null) = "add_expense?tripId=${android.net.Uri.encode(tripId.orEmpty())}&expenseId=${android.net.Uri.encode(expenseId.orEmpty())}"
     }
+    object PhotoLibrary : Screen("photo_library?tripId={tripId}") {
+        fun createRoute(tripId: String? = null) = "photo_library?tripId=${android.net.Uri.encode(tripId.orEmpty())}"
+    }
+    object ExpenseHistory : Screen("expense_history")
     object EditTrip : Screen("edit_trip/{tripId}") {
         fun createRoute(tripId: String) = "edit_trip/$tripId"
     }
@@ -45,10 +49,11 @@ sealed class Screen(val route: String) {
     object NotificationDetail : Screen("notification_detail/{notificationId}") {
         fun createRoute(notificationId: String) = "notification_detail/$notificationId"
     }
+    object SyncStatus : Screen("sync_status")
     object Settings : Screen("settings")
     object Policy : Screen("policy")
     object MyReviews : Screen("my_reviews")
-    object WriteReview : Screen("write_review/{destinationId}") {
-        fun createRoute(destinationId: String) = "write_review/$destinationId"
+    object WriteReview : Screen("write_review/{destinationId}?reviewId={reviewId}") {
+        fun createRoute(destinationId: String, reviewId: String? = null) = "write_review/${android.net.Uri.encode(destinationId)}?reviewId=${android.net.Uri.encode(reviewId.orEmpty())}"
     }
 }

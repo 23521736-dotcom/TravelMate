@@ -12,19 +12,22 @@ fun calendarTripStatus(start: Long, end: Long, now: Instant = Instant.now(), zon
     return when { today < first -> Trip.STATUS_UPCOMING; today > last -> Trip.STATUS_COMPLETED; else -> Trip.STATUS_ONGOING }
 }
 
+fun Trip.statusAt(now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): String? =
+    if (status == "cancelled") "cancelled" else calendarTripStatus(startDate, endDate, now, zone)
+
 fun selectHomeTrip(trips: List<Trip>, preferred: String?, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): Trip? {
     // A selected trip can be historical or need its dates repaired. Do not hide its tools.
     trips.firstOrNull { it.id.isNotBlank() && it.id == preferred }?.let { return it }
-    val valid = trips.filter { it.id.isNotBlank() && calendarTripStatus(it.startDate, it.endDate, now, zone) != null }
-    val eligible = valid.filter { calendarTripStatus(it.startDate, it.endDate, now, zone) != Trip.STATUS_COMPLETED }
+    val valid = trips.filter { it.id.isNotBlank() && it.statusAt(now, zone) != null }
+    val eligible = valid.filter { it.statusAt(now, zone) in listOf(Trip.STATUS_UPCOMING, Trip.STATUS_ONGOING) }
     return eligible.sortedWith(compareBy<Trip> {
-        if (calendarTripStatus(it.startDate, it.endDate, now, zone) == Trip.STATUS_ONGOING) 0 else 1
+        if (it.statusAt(now, zone) == Trip.STATUS_ONGOING) 0 else 1
     }.thenBy { it.startDate }.thenBy { it.id }).firstOrNull()
         ?: valid.maxByOrNull { it.endDate }
 }
 
 fun tripDayIndex(trip: Trip, today: LocalDate = LocalDate.now(), zone: ZoneId = ZoneId.systemDefault()): Int {
-    if (calendarTripStatus(trip.startDate, trip.endDate, today.atStartOfDay(zone).toInstant(), zone) != Trip.STATUS_ONGOING) return 0
+    if (trip.statusAt(today.atStartOfDay(zone).toInstant(), zone) != Trip.STATUS_ONGOING) return 0
     return ChronoUnit.DAYS.between(Instant.ofEpochMilli(trip.startDate).atZone(zone).toLocalDate(), today).toInt()
         .coerceAtLeast(0)
 }

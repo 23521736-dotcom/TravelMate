@@ -29,10 +29,10 @@ import coil.compose.AsyncImage
 import com.example.travelmate.domain.model.*
 import com.example.travelmate.ui.viewmodel.HomeUiState
 import com.example.travelmate.ui.viewmodel.HomeViewModel
+import com.example.travelmate.ui.components.moneyText
+import com.example.travelmate.ui.components.MIXED_CURRENCY_NOTE
 import java.time.*
 import java.time.format.DateTimeFormatter
-import java.text.NumberFormat
-import java.util.Locale
 
 /** Navigation is separate so content can be tested without external services. */
 data class HomeActions(
@@ -174,7 +174,7 @@ fun HomeContent(state: HomeUiState, actions: HomeActions) {
                         Text("Tạo lịch trình hoặc tham gia chuyến đi cùng bạn bè.")
                         Button(onClick = actions.createTrip) { Text("Tạo chuyến đi") }
                         TextButton(onClick = actions.joinTrip) { Text("Tham gia bằng mã") }
-                        state.trips.filter { calendarTripStatus(it.startDate, it.endDate, now.toInstant()) == Trip.STATUS_COMPLETED }
+                        state.trips.filter { it.statusAt(now.toInstant()) == Trip.STATUS_COMPLETED }
                             .maxByOrNull { it.endDate }?.let { recent ->
                                 TextButton(onClick = { actions.trip(recent.id) }) { Text("Xem lại: ${recent.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                             }
@@ -185,7 +185,7 @@ fun HomeContent(state: HomeUiState, actions: HomeActions) {
         state.selectedTrip?.let { trip ->
             val index = tripDayIndex(trip, now.toLocalDate())
             val day = trip.itinerary.getOrNull(index)
-            val status = calendarTripStatus(trip.startDate, trip.endDate, now.toInstant())
+            val status = trip.statusAt(now.toInstant())
             val ongoing = status == Trip.STATUS_ONGOING
             val reviewing = status == Trip.STATUS_COMPLETED || status == null
             val next = nextHomeActivity(day?.activities.orEmpty(), if (ongoing) now.hour * 60 + now.minute else null)
@@ -251,7 +251,7 @@ fun HomeContent(state: HomeUiState, actions: HomeActions) {
 @Composable
 private fun HomeTripCard(state: HomeUiState, today: LocalDate, actions: HomeActions) {
     val trip = state.selectedTrip ?: return
-    val status = calendarTripStatus(trip.startDate, trip.endDate, Instant.ofEpochMilli(state.now))
+    val status = trip.statusAt(Instant.ofEpochMilli(state.now))
     val index = tripDayIndex(trip, today)
     HomePanel {
         if (trip.coverImageUrl.isNotBlank()) AsyncImage(trip.coverImageUrl, null, Modifier.fillMaxWidth().height(100.dp).clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.Crop)
@@ -327,15 +327,16 @@ private fun HomeBudget(state: HomeUiState, trip: Trip, open: () -> Unit, add: ()
         if (state.expensesError != null) HomeNotice("Chưa cập nhật được chi tiêu.", refresh)
         if (!state.expensesLoaded) Text("Đang tải chi tiêu…")
         else if (state.expensesError == null || state.expenses.isNotEmpty()) {
-            val totals = expenseTotals(state.expenses)
+            val summary = tripBudgetSummary(trip, state.expenses)
+            val totals = summary.totals
             if (totals.isEmpty()) Text("Chưa ghi nhận khoản chi.")
             totals.forEach { (currency, amount) -> Text("Đã chi: ${homeMoney(amount, currency)}", fontWeight = FontWeight.SemiBold) }
             if (trip.budgetAmount > 0 && trip.budgetAmount.isFinite()) {
                 Text("Ngân sách: ${homeMoney(trip.budgetAmount, trip.currency)}")
-                if (totals.keys.all { it == trip.currency.trim().uppercase() }) {
-                    val remaining = trip.budgetAmount - totals.values.sum()
+                val remaining = summary.remaining
+                if (remaining != null) {
                     Text(if (remaining >= 0) "Còn lại: ${homeMoney(remaining, trip.currency)}" else "Vượt ngân sách: ${homeMoney(-remaining, trip.currency)}", color = if (remaining >= 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
-                } else Text("Các loại tiền được hiển thị riêng, chưa quy đổi để tính ngân sách còn lại.", style = MaterialTheme.typography.bodySmall)
+                } else Text(if (totals.keys.any { it != summary.currency }) MIXED_CURRENCY_NOTE else "Chưa thể tính ngân sách. Kiểm tra lại dữ liệu khoản chi.", style = MaterialTheme.typography.bodySmall)
             }
         }
         if (state.canEdit) TextButton(onClick = add) { Icon(Icons.Default.Add, null); Text("Thêm khoản chi") }
@@ -390,10 +391,11 @@ private fun HomeNotice(message: String, retry: () -> Unit) {
 }
 
 private fun homeDate(value: Long): String = Instant.ofEpochMilli(value).atZone(ZoneId.systemDefault()).toLocalDate().format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
-private fun homeTripStatus(trip: Trip, now: Instant): String = when (calendarTripStatus(trip.startDate, trip.endDate, now)) {
+private fun homeTripStatus(trip: Trip, now: Instant): String = when (trip.statusAt(now)) {
     Trip.STATUS_ONGOING -> "ĐANG DIỄN RA"
     Trip.STATUS_UPCOMING -> "SẮP KHỞI HÀNH"
     Trip.STATUS_COMPLETED -> "ĐÃ KẾT THÚC"
+    "cancelled" -> "ĐÃ HỦY"
     else -> "CHƯA CÓ NGÀY HỢP LỆ"
 }
-private fun homeMoney(value: Double, currency: String): String = "${NumberFormat.getNumberInstance(Locale.forLanguageTag("vi-VN")).format(value)} ${currency.trim().uppercase()}"
+private fun homeMoney(value: Double, currency: String): String = moneyText(value, currency)

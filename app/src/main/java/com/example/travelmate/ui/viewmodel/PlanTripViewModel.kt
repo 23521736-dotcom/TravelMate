@@ -25,6 +25,7 @@ import java.util.*
 import javax.inject.Inject
 
 data class PlanTripUiState(
+    val step: Int = 1,
     val tripName: String = "",
     val destination: String = "",
     val destinationId: String = "",
@@ -174,6 +175,42 @@ class PlanTripViewModel @Inject constructor(
     fun onBudgetChange(amount: String) = _uiState.update { it.copy(budgetAmount = amount) }
     fun onBudgetLevelChange(level: String) = _uiState.update { it.copy(budgetLevel = level) }
 
+    fun previousStep() = _uiState.update { it.copy(step = (it.step - 1).coerceAtLeast(1), error = null) }
+
+    fun nextStep() {
+        val step = _uiState.value.step
+        if (step in 1..3 && validateStep(step)) _uiState.update { it.copy(step = step + 1, error = null) }
+    }
+
+    private fun validateStep(step: Int): Boolean {
+        val state = _uiState.value
+        val error = when (step) {
+            1 -> when {
+                state.tripName.isBlank() -> "Vui lòng nhập tên chuyến đi."
+                state.destination.isBlank() -> "Vui lòng chọn địa điểm đến."
+                state.isResolvingDestination -> "Đang xác định địa điểm, vui lòng chờ."
+                state.destinationId.isBlank() -> "Hãy chọn một địa điểm từ danh sách gợi ý."
+                else -> null
+            }
+            2 -> {
+                val format = SimpleDateFormat("dd/MM/yyyy", Locale.US).apply { isLenient = false }
+                val start = runCatching { format.parse(state.startDate)?.takeIf { format.format(it) == state.startDate } }.getOrNull()
+                val end = runCatching { format.parse(state.endDate)?.takeIf { format.format(it) == state.endDate } }.getOrNull()
+                when {
+                    start == null || end == null -> "Vui lòng chọn ngày bắt đầu và ngày kết thúc hợp lệ."
+                    end <= start -> "Ngày kết thúc phải sau ngày bắt đầu."
+                    else -> null
+                }
+            }
+            3 -> state.budgetAmount.toDoubleOrNull().let { amount ->
+                if (amount == null || !amount.isFinite() || amount < 0) "Ngân sách phải là số hợp lệ, không âm." else null
+            }
+            else -> null
+        }
+        if (error != null) _uiState.update { it.copy(step = step, error = error) }
+        return error == null
+    }
+
     fun getDestinationById(id: String) {
         viewModelScope.launch {
             val result = destinationRepository.getDestinationById(id).first {
@@ -186,16 +223,23 @@ class PlanTripViewModel @Inject constructor(
     }
 
     fun createTrip() {
+        if (_uiState.value.isLoading || _uiState.value.isSuccess) return
+        if ((1..3).any { !validateStep(it) }) return
         if (selectionJob?.isActive == true) {
             _uiState.update { it.copy(error = "Đang xác định địa điểm, vui lòng chờ.") }
             return
         }
+        _uiState.update { it.copy(isLoading = true, error = null) }
         viewModelScope.launch {
-            val user = authRepository.getCurrentUser() ?: return@launch
+            val user = authRepository.getCurrentUser()
+            if (user == null) {
+                _uiState.update { it.copy(isLoading = false, error = "Bạn cần đăng nhập để tạo chuyến đi.") }
+                return@launch
+            }
             val state = _uiState.value
             
             if (state.tripName.isEmpty() || state.destination.isEmpty() || state.startDate.isEmpty() || state.endDate.isEmpty()) {
-                _uiState.update { it.copy(error = "Vui lòng điền đầy đủ các thông tin có dấu *") }
+                _uiState.update { it.copy(isLoading = false, error = "Vui lòng điền đầy đủ các thông tin có dấu *") }
                 return@launch
             }
 
@@ -206,12 +250,12 @@ class PlanTripViewModel @Inject constructor(
                 startDateLong = sdf.parse(state.startDate)!!.time
                 endDateLong = sdf.parse(state.endDate)!!.time
             } catch (e: Exception) {
-                _uiState.update { it.copy(error = "Định dạng ngày không hợp lệ") }
+                _uiState.update { it.copy(isLoading = false, error = "Định dạng ngày không hợp lệ") }
                 return@launch
             }
 
             if (endDateLong <= startDateLong) {
-                _uiState.update { it.copy(error = "Ngày kết thúc phải sau ngày bắt đầu") }
+                _uiState.update { it.copy(isLoading = false, error = "Ngày kết thúc phải sau ngày bắt đầu") }
                 return@launch
             }
 
@@ -232,13 +276,13 @@ class PlanTripViewModel @Inject constructor(
 
             val newTrip = Trip(
                 userId = user.uid,
-                name = state.tripName,
+                name = state.tripName.trim(),
                 destination = state.destination,
                 destinationId = state.destinationId,
                 destinationProvince = selectedPlace?.province.orEmpty(),
                 destinationLatitude = selectedPlace?.latitude,
                 destinationLongitude = selectedPlace?.longitude,
-                description = state.description,
+                description = state.description.trim(),
                 startDate = startDateLong,
                 endDate = endDateLong,
                 durationDays = state.durationDays,

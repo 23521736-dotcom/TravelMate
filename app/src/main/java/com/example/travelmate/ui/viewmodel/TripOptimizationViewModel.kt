@@ -73,7 +73,7 @@ class TripOptimizationViewModel @Inject constructor(
         require(TripOptimizationPolicy.supports(resolved.size)) { "Cần xác nhận vị trí cho 3–10 hoạt động trước." }
         val optimized = routing.optimize(resolved.map { GeoPoint(it.latitude!!, it.longitude!!) })
         val preview = optimized.originalIndices.map { resolved[it] }
-        val fixedChanged = resolved.indices.any { index -> resolved[index].time.isNotBlank() && optimized.originalIndices[index] != index }
+        val fixedChanged = resolved.indices.any { index -> resolved[index].timeFixed && resolved[index].time.isNotBlank() && optimized.originalIndices[index] != index }
         require(!fixedChanged) { "Phương án làm đổi vị trí hoạt động có giờ cố định. Giữ lịch trình hiện tại; hãy điều chỉnh giờ trước khi tối ưu." }
         state.update { it.copy(preview = preview, estimate = optimized.route.estimate) }
     }

@@ -14,7 +14,7 @@ import com.example.travelmate.domain.model.*
 import com.example.travelmate.ui.viewmodel.ActivityPlaceViewModel
 
 @Composable
-fun ActivityPlacePicker(viewModel: ActivityPlaceViewModel, activityType: String, onDismiss: () -> Unit) {
+fun ActivityPlacePicker(viewModel: ActivityPlaceViewModel, activityType: String, onDismiss: () -> Unit, onConfirm: (Destination?) -> Unit) {
     val state by viewModel.uiState.collectAsState()
     var region by remember { mutableStateOf("") }
     var nearest by remember { mutableStateOf(false) }
@@ -57,9 +57,12 @@ fun ActivityPlacePicker(viewModel: ActivityPlaceViewModel, activityType: String,
                     Text(place.location)
                     TextButton(onClick = { showSelectedMap = !showSelectedMap }) { Text("Xem trên bản đồ") }
                     if (showSelectedMap) GoongMap(listOf(MapPin(place.id, place.name, GeoPoint(place.latitude, place.longitude))), Modifier.fillMaxWidth().height(220.dp))
-                    TextButton(onClick = viewModel::clearSelection) { Text("Bỏ địa điểm") }
+                    TextButton(onClick = viewModel::clearSelection) { Text("Bỏ vị trí trên bản đồ") }
                 }
-                Button(onClick = onDismiss, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Xong") }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("Hủy") }
+                    Button(onClick = { onConfirm(state.selected) }, enabled = !state.busy, modifier = Modifier.weight(1f)) { Text("Xong") }
+                }
             }
         }
     }

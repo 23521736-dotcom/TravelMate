@@ -51,6 +51,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,30 +80,34 @@ fun StaySearchScreen(
     viewModel: HotelStayViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsState()
-    var selectedType by remember { mutableStateOf("Tất cả") }
-    var radiusKm by remember { mutableStateOf(3) }
-    var mapMode by remember { mutableStateOf(false) }
-    var compareMap by remember { mutableStateOf(false) }
-    var editCriteria by remember { mutableStateOf(false) }
-    var editCenter by remember { mutableStateOf(false) }
-    var sort by remember { mutableIntStateOf(0) }
-    var showFilters by remember { mutableStateOf(false) }
-    var minScore by remember { mutableStateOf(0.0) }
-    var minStars by remember { mutableStateOf(0.0) }
-    var maxPrice by remember { mutableStateOf<Double?>(null) }
+    var selectedType by rememberSaveable(tripId) { mutableStateOf("Tất cả") }
+    var radiusKm by rememberSaveable(tripId) { mutableStateOf(3) }
+    var mapMode by rememberSaveable(tripId) { mutableStateOf(false) }
+    var compareMap by rememberSaveable(tripId) { mutableStateOf(false) }
+    var editCriteria by rememberSaveable(tripId) { mutableStateOf(false) }
+    var editCenter by rememberSaveable(tripId) { mutableStateOf(false) }
+    var sort by rememberSaveable(tripId) { mutableIntStateOf(0) }
+    var showFilters by rememberSaveable(tripId) { mutableStateOf(false) }
+    var minScore by rememberSaveable(tripId) { mutableStateOf(0.0) }
+    var minStars by rememberSaveable(tripId) { mutableStateOf(0.0) }
+    var maxPrice by rememberSaveable(tripId) { mutableStateOf<Double?>(null) }
     if (showFilters) com.example.travelmate.ui.components.StayFilterDialog(minScore, minStars, maxPrice, state.criteria?.currency.orEmpty(), { showFilters = false }) { score, stars, price ->
         minScore = score; minStars = stars; maxPrice = price; showFilters = false
     }
-    var selectedMapId by remember { mutableStateOf<String?>(null) }
+    var selectedMapId by rememberSaveable(tripId) { mutableStateOf<String?>(null) }
     var draftCenter by remember { mutableStateOf<com.example.travelmate.domain.model.GeoPoint?>(null) }
     val placeViewModel: com.example.travelmate.ui.viewmodel.ActivityPlaceViewModel = hiltViewModel()
     if (editCriteria) state.criteria?.let { criteria ->
         com.example.travelmate.ui.components.StaySearchCriteriaDialog(criteria, { editCriteria = false }) { viewModel.applyCriteria(it); editCriteria = false }
     }
-    if (editCenter) com.example.travelmate.ui.components.ActivityPlacePicker(placeViewModel, "Stay") {
-        placeViewModel.uiState.value.selected?.let { viewModel.chooseCenter(it, radiusKm) }
-        placeViewModel.close(); editCenter = false
-    }
+    if (editCenter) com.example.travelmate.ui.components.ActivityPlacePicker(
+        placeViewModel, "Stay",
+        onDismiss = { placeViewModel.close(); editCenter = false },
+        onConfirm = { selected ->
+            selected?.let { viewModel.chooseCenter(it, radiusKm) }
+            placeViewModel.close(); editCenter = false
+        }
+    )
 
     LaunchedEffect(tripId) { viewModel.searchForTrip(tripId, radiusKm) }
 

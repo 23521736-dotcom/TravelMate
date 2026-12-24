@@ -184,7 +184,7 @@ fun ChatFloatingWindow(
                         
                         if (uiState.error != null) {
                             item {
-                                ErrorMessage(uiState.error!!, onRetry = { viewModel.clearError() })
+                                ErrorMessage(uiState.error!!, onRetry = { viewModel.retryLastMessage() })
                             }
                         }
                     }
@@ -393,7 +393,7 @@ fun ErrorMessage(error: String, onRetry: () -> Unit) {
     ) {
         Text(text = error, color = Color.Red, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         TextButton(onClick = onRetry) {
-            Text("Xóa thông báo lỗi", fontSize = 11.sp)
+            Text("Thử lại", fontSize = 11.sp)
         }
     }
 }

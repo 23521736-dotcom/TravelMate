@@ -4,6 +4,18 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 object DatabaseMigrations {
+    val MIGRATION_7_8 = object : Migration(7, 8) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE trips ADD COLUMN mutationId TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE trips ADD COLUMN mutationBase TEXT")
+            db.execSQL("ALTER TABLE expenses ADD COLUMN mutationId TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE expenses ADD COLUMN pendingActorUid TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE expenses ADD COLUMN cachedForUserId TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE expenses ADD COLUMN mutationBase TEXT")
+            db.execSQL("UPDATE expenses SET cachedForUserId = userId, pendingActorUid = userId")
+        }
+    }
+
     val MIGRATION_6_7 = object : Migration(6, 7) {
         override fun migrate(database: SupportSQLiteDatabase) {
             database.execSQL("ALTER TABLE trips ADD COLUMN destinationProvince TEXT NOT NULL DEFAULT ''")

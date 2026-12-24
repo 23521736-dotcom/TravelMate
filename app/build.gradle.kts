@@ -39,12 +39,10 @@ android {
         buildConfigField("boolean", "GOONG_ENABLED", (localProperties.getProperty("GOONG_ENABLED")?.trim() == "true").toString())
         buildConfigField("String", "GOONG_REST_API_KEY", quotedLocalProperty("GOONG_REST_API_KEY"))
         buildConfigField("String", "GOONG_MAP_TILES_KEY", quotedLocalProperty("GOONG_MAP_TILES_KEY"))
-        buildConfigField("String", "SENDER_EMAIL", "\"${localProperties.getProperty("SENDER_EMAIL") ?: ""}\"")
-        buildConfigField("String", "SENDER_PASSWORD", "\"${localProperties.getProperty("SENDER_PASSWORD") ?: ""}\"")
         buildConfigField("String", "GROQ_API_KEY", "\"${localProperties.getProperty("GROQ_API_KEY") ?: ""}\"")
         buildConfigField("String", "SUPABASE_KEY", "\"${localProperties.getProperty("SUPABASE_KEY") ?: ""}\"")
         buildConfigField("String", "SUPABASE_URL", "\"${localProperties.getProperty("SUPABASE_URL")?.trim()?.trimEnd('/') ?: "https://rbugosbyvqdhlmxmucuz.supabase.co"}\"")
-        buildConfigField("String", "GEOAPIFY_API_KEY", "\"${localProperties.getProperty("GEOAPIFY_API_KEY") ?: "fc415480b8b0473790661a20b28ac855"}\"")
+        buildConfigField("String", "GEOAPIFY_API_KEY", quotedLocalProperty("GEOAPIFY_API_KEY"))
         buildConfigField("String", "UNSPLASH_ACCESS_KEY", "\"WvG-Zx-HmPjQyVyGVYJbxyxqe9YZGnKfL5_Q1UqEwKM\"")
         buildConfigField("String", "PIXABAY_API_KEY", "\"58151944-4ee70ecb45c3dc292f74bd6e7\"")
     }
@@ -156,9 +154,6 @@ dependencies {
     // ML Kit Barcode Scanning
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
 
-    // Email
-    implementation(libs.sun.mail)
-    implementation(libs.sun.activation)
 
     // Supabase
     implementation(platform(libs.supabase.bom))

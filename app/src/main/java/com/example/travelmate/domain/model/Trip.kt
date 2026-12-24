@@ -46,7 +46,7 @@ data class Trip(
     }
 
     @Exclude
-    fun getCalculatedStatus(): String = getTripStatus(startDate, endDate)
+    fun getCalculatedStatus(): String = if (status == "cancelled") "cancelled" else getTripStatus(startDate, endDate)
 }
 
 @Serializable
@@ -63,6 +63,7 @@ data class TripActivity(
     @get:PropertyName("title") @set:PropertyName("title") var title: String = "",
     @get:PropertyName("location") @set:PropertyName("location") var location: String = "",
     @get:PropertyName("note") @set:PropertyName("note") var note: String = "",
+    var timeFixed: Boolean = true,
     @get:PropertyName("type") @set:PropertyName("type") var type: String = "Sightseeing", // Sightseeing, Food, Activity, Transport, Shopping, Leisure, Stay
     @get:PropertyName("imageUrl") @set:PropertyName("imageUrl") var imageUrl: String? = null,
     @SerialName("isDone") @get:PropertyName("isDone") @set:PropertyName("isDone") var done: Boolean = false,

@@ -12,7 +12,7 @@ import androidx.room.TypeConverters
         ReviewEntity::class,
         ExpenseEntity::class
     ], 
-    version = 7,
+    version = 8,
     exportSchema = true
 )
 @TypeConverters(Converters::class)

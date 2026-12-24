@@ -25,10 +25,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 
 class DestinationRepositoryImpl @Inject constructor(
+    private val firestore: com.google.firebase.firestore.FirebaseFirestore,
     private val geoapifyRepository: GeoapifyRepository,
     private val goong: com.example.travelmate.domain.repository.MapPlaceRepository,
     private val destinationDao: DestinationDao,
@@ -61,8 +64,29 @@ class DestinationRepositoryImpl @Inject constructor(
             .collect { emit(it) }
     }.flowOn(Dispatchers.IO)
 
-    override fun getDestinationById(id: String): Flow<NetworkResult<Destination>> {
-        return loadDestination(id, coordinateOnly = false)
+    override fun getDestinationById(id: String): Flow<NetworkResult<Destination>> = flow {
+        loadDestination(id, coordinateOnly = false).collect { result ->
+            val saved = if (result is NetworkResult.Error) findWishlistSnapshot(id) else null
+            emit(if (saved == null) result else NetworkResult.Success(saved))
+        }
+    }
+
+    private suspend fun findWishlistSnapshot(id: String): Destination? {
+        val user = authRepository.getCurrentUser() ?: return null
+        if (id !in user.wishlistIds) return null
+        return try {
+            savedDestination(user.uid, id)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    override suspend fun savedDestination(uid: String, id: String): Destination? {
+        if (id.isBlank() || '/' in id || authRepository.getCurrentUser()?.uid != uid) return null
+        return firestore.collection("users").document(uid).collection("savedPlaces").document(id)
+            .get().await().toObject(Destination::class.java)?.copy(id = id)
     }
 
     override fun resolveDestination(id: String): Flow<NetworkResult<Destination>> {
@@ -89,7 +113,7 @@ class DestinationRepositoryImpl @Inject constructor(
                     wikiLastUpdated = previous?.wikiLastUpdated ?: 0L,
                     isSavedOffline = previous?.isSavedOffline ?: false
                 ))
-                emit(NetworkResult.Success(destination))
+                emit(NetworkResult.Success(destination.copy(isSavedOffline = previous?.isSavedOffline ?: false)))
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) {
                 val cached = destinationDao.getDestinationByIdSync(id)
@@ -265,7 +289,14 @@ class DestinationRepositoryImpl @Inject constructor(
     override fun toggleOfflineSavedStatus(destinationId: String, isSaved: Boolean): Flow<NetworkResult<Boolean>> = flow {
         emit(NetworkResult.Loading)
         try {
-            destinationDao.updateOfflineSavedStatus(destinationId, isSaved)
+            if (isSaved && destinationDao.getDestinationByIdSync(destinationId) == null) {
+                val result = getDestinationById(destinationId).first { it !is NetworkResult.Loading }
+                val place = (result as? NetworkResult.Success)?.data ?: error("Cần tải được địa điểm trước khi lưu offline.")
+                destinationDao.insertDestination(place.toEntity())
+            }
+            check(destinationDao.updateOfflineSavedStatus(destinationId, isSaved) > 0 || !isSaved) {
+                "Chưa lưu được địa điểm trên máy."
+            }
             emit(NetworkResult.Success(isSaved))
         } catch (e: Exception) {
             emit(NetworkResult.Error("Lỗi lưu offline: ${e.message}"))

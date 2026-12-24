@@ -27,9 +27,9 @@
 # Retrofit reads method and parameter annotations at runtime.
 -keepattributes Signature,RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations,AnnotationDefault
 
-# Room instantiates the generated database implementation by class name.
--keepnames class com.example.travelmate.data.local.AppDatabase
--keep class com.example.travelmate.data.local.AppDatabase_Impl { public <init>(); }
+# Room 2.6.1 uses reflection for both AppDatabase and WorkManager's database.
+# R8 full mode requires the no-argument constructor to be kept explicitly.
+-keep class * extends androidx.room.RoomDatabase { void <init>(); }
 
 # Firebase and ML Kit instantiate registrars declared in AndroidManifest metadata.
 -keep class * implements com.google.firebase.components.ComponentRegistrar {

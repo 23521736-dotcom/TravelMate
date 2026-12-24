@@ -8,11 +8,7 @@ data class AuthUiState(
     val error: String? = null,
     val isSuccess: Boolean = false,
     val user: User? = null,
-    val isOtpSent: Boolean = false,
-    val isOtpVerified: Boolean = false,
-    val isPasswordReset: Boolean = false,
+    val isResetEmailRequested: Boolean = false,
     val isAwaitingEmailVerification: Boolean = false,
-    val isRegistrationComplete: Boolean = false,
     val isFirstTime: Boolean = false,
-    val otpCode: String? = null
 )

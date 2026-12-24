@@ -6,6 +6,7 @@ import com.example.travelmate.util.NetworkResult
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
@@ -13,7 +14,8 @@ import java.util.UUID
 import javax.inject.Inject
 
 class ReviewRepositoryImpl @Inject constructor(
-    private val firestore: FirebaseFirestore
+    private val firestore: FirebaseFirestore,
+    private val storage: com.example.travelmate.data.remote.SupabaseService
 ) : ReviewRepository {
 
     private val reviewsRef = firestore.collection("reviews")
@@ -78,59 +80,65 @@ class ReviewRepositoryImpl @Inject constructor(
         awaitClose { registration.remove() }
     }
 
-    override fun addReview(review: Review): Flow<NetworkResult<Unit>> = callbackFlow {
-        trySend(NetworkResult.Loading)
+    private fun deletion(uid: String, id: String) = firestore.collection("users").document(uid)
+        .collection("reviewDeletes").document(id)
+
+    override suspend fun isReviewDeleted(userId: String, id: String): Boolean =
+        deletion(userId, id).get(com.google.firebase.firestore.Source.SERVER).await().exists()
+
+    override fun addReview(review: Review): Flow<NetworkResult<Unit>> = request {
+        check(com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid == review.userId)
         val id = review.id.ifEmpty { UUID.randomUUID().toString() }
         val finalReview = review.copy(id = id)
-
-        val batch = firestore.batch()
-        batch.set(destinationReviews(review.destinationId).document(id), finalReview)
-        batch.set(userReviews(review.userId).document(id), finalReview)
-        batch.commit()
-            .addOnSuccessListener {
-                trySend(NetworkResult.Success(Unit))
-                close()
+        val ref = destinationReviews(review.destinationId).document(id)
+        firestore.runTransaction { tx ->
+            if (tx.get(deletion(review.userId, id)).exists()) {
+                throw com.example.travelmate.data.model.TripEditConflict("Đánh giá này đã được xóa.")
             }
-            .addOnFailureListener { e ->
-                trySend(NetworkResult.Error(e.message ?: "Loi luu danh gia"))
-                close()
-            }
-        awaitClose()
+            val current = tx.get(ref)
+            check(!current.exists() || current.getString("userId") == review.userId)
+            tx.set(ref, finalReview)
+            tx.set(userReviews(review.userId).document(id), finalReview)
+            Unit
+        }.await()
     }
 
-    override fun deleteReview(destinationId: String, reviewId: String): Flow<NetworkResult<Unit>> = callbackFlow {
-        trySend(NetworkResult.Loading)
+    override fun deleteReview(destinationId: String, reviewId: String): Flow<NetworkResult<Unit>> = request {
+        val uid = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: error("Bạn cần đăng nhập lại.")
+        val ref = destinationReviews(destinationId).document(reviewId)
+        val own = userReviews(uid).document(reviewId)
+        val ledger = deletion(uid, reviewId)
+        val paths = firestore.runTransaction { tx ->
+            val current = tx.get(ref)
+            val existing = tx.get(ledger)
+            if (existing.getBoolean("completed") == true) return@runTransaction null
+            if (current.exists()) require(current.getString("userId") == uid) { "Bạn chỉ được xóa đánh giá của mình." }
+            val urls = (current.get("imageUrls") as? List<*>)?.filterIsInstance<String>().orEmpty()
+            val files = urls.mapNotNull(storage::pathOf).filter { it.startsWith("reviews/$destinationId/$reviewId/") }
+            if (!existing.exists()) tx.set(ledger, mapOf("destinationId" to destinationId, "paths" to files, "completed" to false))
+            (existing.get("paths") as? List<*>)?.filterIsInstance<String>() ?: files
+        }.await() ?: return@request
+        storage.deleteImages(paths)
+        firestore.runTransaction { tx ->
+            val current = tx.get(ref)
+            val currentIndex = tx.get(own)
+            if (current.exists()) tx.delete(ref)
+            if (currentIndex.exists()) tx.delete(own)
+            tx.update(ledger, mapOf("completed" to true, "paths" to emptyList<String>()))
+            Unit
+        }.await()
+    }
 
-        destinationReviews(destinationId).document(reviewId).get()
-            .addOnSuccessListener { snapshot ->
-                if (!snapshot.exists()) {
-                    trySend(NetworkResult.Error("Khong tim thay danh gia de xoa"))
-                    close()
-                    return@addOnSuccessListener
-                }
-
-                val userId = snapshot.getString("userId") ?: ""
-                val batch = firestore.batch()
-                batch.delete(destinationReviews(destinationId).document(reviewId))
-                if (userId.isNotEmpty()) {
-                    batch.delete(userReviews(userId).document(reviewId))
-                }
-                batch.commit()
-                    .addOnSuccessListener {
-                        trySend(NetworkResult.Success(Unit))
-                        close()
-                    }
-                    .addOnFailureListener { e ->
-                        trySend(NetworkResult.Error(e.message ?: "Loi xoa danh gia"))
-                        close()
-                    }
-            }
-            .addOnFailureListener { e ->
-                trySend(NetworkResult.Error(e.message ?: "Loi khi lay thong tin danh gia"))
-                close()
-            }
-
-        awaitClose()
+    private fun request(block: suspend () -> Unit): Flow<NetworkResult<Unit>> = kotlinx.coroutines.flow.flow {
+        emit(NetworkResult.Loading)
+        try {
+            block()
+            emit(NetworkResult.Success(Unit))
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            emit(NetworkResult.Error(error.message ?: "Chưa lưu được đánh giá.", error))
+        }
     }
 
     override suspend fun updateUserInReviews(userId: String, newName: String, newPhotoUrl: String?) {

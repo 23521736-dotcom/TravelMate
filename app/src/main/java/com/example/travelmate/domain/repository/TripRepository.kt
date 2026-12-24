@@ -8,11 +8,15 @@ import com.example.travelmate.util.NetworkResult
 import kotlinx.coroutines.flow.Flow
 
 interface TripRepository {
+    suspend fun cleanupTripImage(tripId: String, url: String) {}
+    /** Shared by foreground deletion and the existing retry worker. */
+    suspend fun deleteTripDataRemotely(tripId: String) { error("Chưa hỗ trợ xóa dữ liệu chuyến đi.") }
     fun applyOptimizedDay(tripId: String, dayIndex: Int, expected: com.example.travelmate.domain.model.ItineraryDay, activities: List<TripActivity>): Flow<NetworkResult<Unit>>
     fun createTrip(trip: Trip): Flow<NetworkResult<String>>
     fun getUserTrips(userId: String): Flow<NetworkResult<List<Trip>>>
     fun getTripById(tripId: String): Flow<NetworkResult<Trip>>
-    fun updateTrip(trip: Trip): Flow<NetworkResult<Unit>>
+    fun updateTrip(before: Trip, after: Trip): Flow<NetworkResult<com.example.travelmate.domain.model.SaveReceipt>>
+    fun updateTripCover(tripId: String, expectedUrl: String, url: String): Flow<NetworkResult<Unit>>
     fun deleteTrip(tripId: String): Flow<NetworkResult<Unit>>
     fun addActivity(tripId: String, dayIndex: Int, activity: TripActivity): Flow<NetworkResult<Unit>>
     fun updateActivity(tripId: String, dayIndex: Int, activity: TripActivity): Flow<NetworkResult<Unit>>
@@ -23,8 +27,6 @@ interface TripRepository {
     fun deleteExpense(expenseId: String): Flow<NetworkResult<Unit>>
     fun getTripExpenses(tripId: String): Flow<NetworkResult<List<Expense>>>
     fun getAllExpenses(userId: String): Flow<NetworkResult<List<Expense>>>
-    fun addGalleryPhoto(tripId: String, photoUrl: String): Flow<NetworkResult<Unit>>
-    fun deleteGalleryPhoto(tripId: String, photoUrl: String): Flow<NetworkResult<Unit>>
     fun uploadImage(path: String, byteArray: ByteArray): Flow<NetworkResult<String>>
 
     // Group Management

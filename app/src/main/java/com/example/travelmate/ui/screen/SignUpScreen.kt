@@ -31,7 +31,6 @@ import com.example.travelmate.ui.viewmodel.AuthViewModel
 fun SignUpScreen(
     onBackClick: () -> Unit,
     onLoginClick: () -> Unit,
-    onSignUpComplete: () -> Unit,
     viewModel: AuthViewModel = hiltViewModel()
 ) {
     var step by remember { mutableIntStateOf(1) }
@@ -47,20 +46,6 @@ fun SignUpScreen(
 
     val uiState by viewModel.uiState.collectAsState()
 
-    var otpCode by remember { mutableStateOf("") }
-
-    LaunchedEffect(uiState.isRegistrationComplete) {
-        if (uiState.isRegistrationComplete) {
-            onLoginClick()
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            viewModel.stopEmailVerificationPolling()
-        }
-    }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -68,7 +53,7 @@ fun SignUpScreen(
     ) {
         AuthHeader(
             title = if (step == 1) "Tạo tài khoản" else if (uiState.isAwaitingEmailVerification) "Xác thực" else "Bảo mật",
-            subtitle = if (step == 1) "Thông tin cá nhân của bạn" else if (uiState.isAwaitingEmailVerification) "Nhập mã OTP từ email" else "Đặt mật khẩu an toàn",
+            subtitle = if (step == 1) "Thông tin cá nhân của bạn" else if (uiState.isAwaitingEmailVerification) "Mở liên kết xác thực trong hộp thư" else "Đặt mật khẩu an toàn",
             backgroundColor = OrangeHeader,
             onBackClick = { 
                 if (uiState.isAwaitingEmailVerification) {
@@ -88,16 +73,12 @@ fun SignUpScreen(
                 .fillMaxWidth()
         ) {
             if (uiState.isAwaitingEmailVerification) {
-                EmailVerificationContent(
-                    email = email,
-                    otpCode = otpCode,
-                    onOtpChange = { otpCode = it },
-                    onVerifyOtp = { viewModel.verifyRegistrationOTP(email, it) },
-                    onResendEmail = { viewModel.resendRegistrationEmail(email) },
-                    onLoginClick = onLoginClick,
-                    isLoading = uiState.isLoading,
-                    error = uiState.error
-                )
+                Text("Đã gửi liên kết xác thực đến " + (uiState.user?.email ?: email) + ".")
+                Spacer(Modifier.height(16.dp))
+                Text("Mở liên kết trong email, rồi đăng nhập bằng tài khoản vừa tạo.")
+                Spacer(Modifier.height(24.dp))
+                AuthButton(text = "Đến đăng nhập", onClick = onLoginClick)
+                TextButton(onClick = { viewModel.resetState() }) { Text("Gửi lại liên kết") }
             } else {
                 Text(
                     text = "Bước $step/2",
@@ -138,98 +119,6 @@ fun SignUpScreen(
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-fun EmailVerificationContent(
-    email: String,
-    otpCode: String,
-    onOtpChange: (String) -> Unit,
-    onVerifyOtp: (String) -> Unit,
-    onResendEmail: () -> Unit,
-    onLoginClick: () -> Unit,
-    isLoading: Boolean = false,
-    error: String? = null
-) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Icon(
-            imageVector = Icons.Default.VpnKey,
-            contentDescription = null,
-            modifier = Modifier.size(80.dp),
-            tint = OrangeHeader
-        )
-        Spacer(modifier = Modifier.height(24.dp))
-        Text(
-            text = "Nhập mã xác thực",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold
-        )
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = "Mã OTP 6 số đã được gửi đến email:",
-            color = GrayText,
-            fontSize = 14.sp
-        )
-        Text(
-            text = email,
-            fontWeight = FontWeight.Bold,
-            color = BluePrimary,
-            fontSize = 16.sp,
-            textAlign = TextAlign.Center
-        )
-        
-        Spacer(modifier = Modifier.height(24.dp))
-        
-        AuthTextField(
-            value = otpCode,
-            onValueChange = { if (it.length <= 6) onOtpChange(it) },
-            label = "Mã OTP",
-            placeholder = "123456",
-            leadingIcon = Icons.Default.Pin,
-            keyboardType = KeyboardType.Number
-        )
-
-        if (error != null) {
-            Text(
-                text = error,
-                color = if (error.contains("thành công") || error.contains("đã được gửi")) GreenHeader else MaterialTheme.colorScheme.error,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(top = 16.dp),
-                textAlign = TextAlign.Center
-            )
-        }
-
-        Spacer(modifier = Modifier.height(24.dp))
-
-        if (isLoading) {
-            CircularProgressIndicator(color = OrangeHeader)
-        } else {
-            AuthButton(
-                text = "Xác nhận",
-                onClick = { if (otpCode.length == 6) onVerifyOtp(otpCode) },
-                color = OrangeHeader
-            )
-            
-            Spacer(modifier = Modifier.height(16.dp))
-            
-            Text(
-                text = "Không nhận được mã? Gửi lại",
-                color = BluePrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.clickable { onResendEmail() }
-            )
-        }
-
-        Spacer(modifier = Modifier.height(24.dp))
-        
-        TextButton(onClick = onLoginClick) {
-            Text(text = "Quay lại Đăng nhập", color = BluePrimary)
         }
     }
 }

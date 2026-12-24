@@ -10,6 +10,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -21,13 +23,20 @@ class StayRepositoryImpl @Inject constructor() : StayRepository {
     private val firestore = FirebaseFirestore.getInstance()
     private val auth = FirebaseAuth.getInstance()
 
-    override fun observeStays(tripId: String): Flow<NetworkResult<List<Stay>>> = request {
-        val uid = requireUserId()
-        requireJoinedMember(tripId, uid)
-        stayCollection(tripId).get(Source.SERVER).await().documents
-            .mapNotNull { document -> document.data?.toStay(document.id) }
-            .sortedBy(Stay::checkInAt)
-    }
+    override fun observeStays(tripId: String): Flow<NetworkResult<List<Stay>>> = callbackFlow {
+        trySend(NetworkResult.Loading)
+        try {
+            requireJoinedMember(tripId, requireUserId())
+            val listener = stayCollection(tripId).addSnapshotListener { snapshot, error ->
+                if (error != null) trySend(NetworkResult.Error("Chưa tải được chỗ ở. Vui lòng thử lại.", error))
+                else try {
+                    trySend(NetworkResult.Success(snapshot?.documents.orEmpty().mapNotNull { it.data?.toStay(it.id) }.sortedBy(Stay::checkInAt)))
+                } catch (e: Exception) { trySend(NetworkResult.Error("Dữ liệu chỗ ở không hợp lệ.", e)) }
+            }
+            awaitClose { listener.remove() }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { trySend(NetworkResult.Error(e.message ?: "Không tải được chỗ ở.", e)); close() }
+    }.flowOn(Dispatchers.IO)
 
     override fun saveStay(stay: Stay): Flow<NetworkResult<Stay>> = request {
         require(stay.tripId.isNotBlank() && stay.placeId.isNotBlank() && stay.placeName.isNotBlank()) {
@@ -38,52 +47,58 @@ class StayRepositoryImpl @Inject constructor() : StayRepository {
         require(stay.childrenAges.all { it in 0..17 } && stay.childrenAges.size < stay.guests) { "Cần người lớn đi cùng và tuổi trẻ em hợp lệ." }
 
         val uid = requireUserId()
-        val role = requireJoinedMember(stay.tripId, uid)
-        require(role == "OWNER" || role == "EDITOR") { "Bạn chỉ có quyền xem chỗ ở của chuyến đi này." }
-        val collection = stayCollection(stay.tripId)
-        val reference = stay.id.takeIf(String::isNotBlank)?.let(collection::document) ?: collection.document()
-        val existing = if (stay.id.isNotBlank()) reference.get(Source.SERVER).await() else null
-        val oldData = existing?.data
-        if (existing?.exists() == true) {
-            require(oldData?.get("status") == Stay.STATUS_SHORTLIST) {
-                "Chỉ có thể cập nhật chỗ ở trong shortlist."
+        val creating = stay.id.isBlank()
+        val stableKey = listOf(stay.placeId, stay.checkInAt, stay.checkOutAt, stay.guests, stay.rooms, stay.childrenAges).joinToString("|")
+        val id = stay.id.ifBlank { "shortlist_" + java.util.UUID.nameUUIDFromBytes(stableKey.toByteArray(Charsets.UTF_8)) }
+        val reference = stayCollection(stay.tripId).document(id)
+        firestore.runTransaction { tx ->
+            requireEditableStay(tx, stay.tripId, uid)
+            val previous = tx.get(reference).data?.toStay(id)
+            if (creating && previous != null) return@runTransaction previous
+            if (!creating) {
+                require(previous != null) { "Chỗ ở đã bị xóa. Hãy tải lại danh sách." }
+                require(previous.status == Stay.STATUS_SHORTLIST && previous.updatedAt == stay.updatedAt) {
+                    "Chỗ ở đã thay đổi. Hãy mở lại thông tin mới nhất."
+                }
             }
-            require(oldData?.get("createdBy") == uid || role == "OWNER" || role == "EDITOR") {
-                "Bạn không có quyền sửa shortlist này."
-            }
-        }
-
-        val now = System.currentTimeMillis()
-        val saved = stay.copy(
-            id = reference.id,
-            createdBy = oldData?.get("createdBy") as? String ?: uid,
-            status = Stay.STATUS_SHORTLIST,
-            pricePerNight = 0.0,
-            totalPrice = 0.0,
-            currency = "VND",
-            confirmationCode = null,
-            addToItinerary = false,
-            addToExpenses = false,
-            createdAt = (oldData?.get("createdAt") as? Number)?.toLong() ?: now,
-            updatedAt = now
-        )
-        reference.set(saved.toFirestoreMap()).await()
-        saved
+            val now = System.currentTimeMillis()
+            val saved = (previous ?: stay).copy(
+                id = id, createdBy = previous?.createdBy ?: uid,
+                checkInAt = stay.checkInAt, checkOutAt = stay.checkOutAt,
+                guests = stay.guests, rooms = stay.rooms, notes = stay.notes,
+                status = Stay.STATUS_SHORTLIST, createdAt = previous?.createdAt ?: now, updatedAt = now
+            )
+            if (creating) tx.set(reference, saved.toFirestoreMap())
+            else tx.update(reference, mapOf(
+                "checkInAt" to saved.checkInAt, "checkOutAt" to saved.checkOutAt,
+                "guests" to saved.guests, "rooms" to saved.rooms, "notes" to saved.notes,
+                "updatedAt" to saved.updatedAt
+            ))
+            saved
+        }.await()
     }
 
     override fun deleteStay(tripId: String, stayId: String): Flow<NetworkResult<Unit>> = request {
         val uid = requireUserId()
-        val role = requireJoinedMember(tripId, uid)
-        require(role == "OWNER" || role == "EDITOR") { "Bạn chỉ có quyền xem chỗ ở của chuyến đi này." }
         val reference = stayCollection(tripId).document(stayId)
-        val snapshot = reference.get(Source.SERVER).await()
-        require(snapshot.exists()) { "Không tìm thấy chỗ ở." }
-        val data = snapshot.data.orEmpty()
-        require(data["status"] == Stay.STATUS_SHORTLIST) { "Chỉ có thể xóa chỗ ở trong shortlist." }
-        require(data["createdBy"] == uid || role == "OWNER" || role == "EDITOR") {
-            "Bạn không có quyền xóa shortlist này."
+        firestore.runTransaction { tx ->
+            requireEditableStay(tx, tripId, uid)
+            val snapshot = tx.get(reference)
+            if (snapshot.exists()) {
+                require(snapshot.getString("status") == Stay.STATUS_SHORTLIST) { "Chỉ xóa được lựa chọn trong shortlist." }
+                tx.delete(reference)
+            }
+            Unit
+        }.await()
+    }
+
+    private fun requireEditableStay(tx: com.google.firebase.firestore.Transaction, tripId: String, uid: String) {
+        val root = tx.get(firestore.collection("trips").document(tripId))
+        val member = tx.get(firestore.collection("tripMembers").document(tripId).collection("members").document(uid))
+        check(root.exists() && root.getBoolean("deleting") != true) { "Chuyến đi đã xóa hoặc đang dọn dữ liệu." }
+        check(member.getString("status") == "JOINED" && member.getString("role") in listOf("OWNER", "EDITOR")) {
+            "Bạn chỉ có quyền xem chỗ ở của chuyến đi này."
         }
-        reference.delete().await()
     }
 
     private suspend fun requireUserId(): String =
