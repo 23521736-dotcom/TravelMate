@@ -2,7 +2,7 @@ package com.example.travelmate.data.repository
 
 import android.content.Context
 import com.example.travelmate.data.local.PreferenceDataStore
-import com.example.travelmate.data.remote.SupabaseService
+import com.example.travelmate.data.local.AvatarUploadStore
 import com.example.travelmate.domain.model.Category
 import com.example.travelmate.domain.model.Destination
 import com.example.travelmate.domain.model.User
@@ -49,7 +49,7 @@ class AuthRepositoryImpl @Inject constructor(
     private val firebaseAuth: FirebaseAuth,
     private val firestore: FirebaseFirestore,
     private val preferenceDataStore: PreferenceDataStore,
-    private val supabaseService: SupabaseService,
+    private val avatarUploads: AvatarUploadStore,
     private val reviewRepository: ReviewRepository,
     private val tripRepository: TripRepository,
     private val json: Json,
@@ -111,6 +111,9 @@ class AuthRepositoryImpl @Inject constructor(
         emit(NetworkResult.Loading)
         try {
             check(firebaseAuth.currentUser?.uid == uid) { "Bạn cần đăng nhập lại để tải hồ sơ." }
+            if (withContext(Dispatchers.IO) { avatarUploads.pending(uid)?.conflict == false }) {
+                com.example.travelmate.worker.OfflineSyncScheduler.enqueue(context)
+            }
             val snapshot = usersRef.document(uid).get().await()
             if (firebaseAuth.currentUser?.uid != uid) {
                 emit(NetworkResult.Error("Phiên đăng nhập đã thay đổi. Vui lòng thử lại."))
@@ -325,8 +328,16 @@ class AuthRepositoryImpl @Inject constructor(
             usersRef.document(uid).set(updates, SetOptions.merge()).await()
             val user = readOwnIdentity(mapDocumentToUser(usersRef.document(uid).get().await(), uid))
             preferenceDataStore.saveUser(user)
-            reviewRepository.updateUserInReviews(uid, user.fullName ?: name.trim(), user.photoUrl)
-            tripRepository.updateUserInTripMembers(uid, user.fullName ?: name.trim(), user.photoUrl)
+            repositoryScope.launch {
+                try {
+                    reviewRepository.refreshReviewAuthor(uid)
+                    tripRepository.refreshTripMemberProfile(uid)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    android.util.Log.w("AuthRepository", "Profile copies could not be refreshed")
+                }
+            }
             emit(NetworkResult.Success(user))
         } catch (e: Exception) {
             emit(NetworkResult.Error(e.message ?: "Loi"))
@@ -413,13 +424,10 @@ class AuthRepositoryImpl @Inject constructor(
         }
     }
 
-    override fun uploadImage(path: String, byteArray: ByteArray): Flow<NetworkResult<String>> = flow {
-        emit(NetworkResult.Loading)
-        try {
-            emit(NetworkResult.Success(supabaseService.uploadImage(path, byteArray)))
-        } catch (e: Exception) {
-            emit(NetworkResult.Error(e.message ?: "Upload failed"))
-        }
+    override suspend fun queueAvatar(uid: String, previousUrl: String?, jpeg: ByteArray) = withContext(Dispatchers.IO) {
+        check(firebaseAuth.currentUser?.uid == uid) { "Phiên đăng nhập đã thay đổi." }
+        avatarUploads.stage(uid, previousUrl, jpeg)
+        com.example.travelmate.worker.OfflineSyncScheduler.enqueue(context)
     }
 
     override suspend fun changePassword(oldPassword: String, newPassword: String): NetworkResult<Unit> = withContext(Dispatchers.IO) {

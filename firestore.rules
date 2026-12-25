@@ -32,18 +32,20 @@ service cloud.firestore {
         'status', 'itinerary', 'coverImageUrl', 'galleryUrls'
       ];
     }
+    function legacyPrivateFields() {
+      return ['password', 'cccdNumber', 'cccdFullName', 'cccdDob', 'cccdGender', 'cccdAddress',
+        'cccdReadAt', 'cccdPhotoBase64', 'isCccdChipRead', 'isCccdVerified'];
+    }
 
     match /users/{uid} {
       allow read: if self(uid);
       allow create: if self(uid) && request.resource.data.uid == uid &&
-        !request.resource.data.keys().hasAny(['password', 'cccdNumber', 'cccdAddress', 'cccdPhotoBase64']) &&
+        !request.resource.data.keys().hasAny(legacyPrivateFields()) &&
         request.resource.data.get('isBlocked', false) == false;
       allow update: if self(uid) && !request.resource.data.diff(resource.data).affectedKeys()
         .hasAny(['uid', 'email', 'isBlocked', 'blockedReason', 'requiresEmailVerification']) &&
-        !request.resource.data.diff(resource.data).addedKeys()
-          .hasAny(['password', 'cccdNumber', 'cccdFullName', 'cccdDob', 'cccdAddress', 'cccdPhotoBase64']) &&
-        !request.resource.data.diff(resource.data).changedKeys()
-          .hasAny(['password', 'cccdNumber', 'cccdFullName', 'cccdDob', 'cccdAddress', 'cccdPhotoBase64']);
+        !request.resource.data.diff(resource.data).addedKeys().hasAny(legacyPrivateFields()) &&
+        !request.resource.data.diff(resource.data).changedKeys().hasAny(legacyPrivateFields());
       match /private/{doc} { allow read, write: if self(uid); }
       match /savedPlaces/{id} {
         allow read, delete: if self(uid);
@@ -107,21 +109,26 @@ service cloud.firestore {
           (request.resource.data.role == 'VIEWER' && activeTrip(id) && validInvitation(request.resource.data, id)));
       allow update: if
         (self(uid) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['userName', 'userPhotoUrl'])) ||
+        (self(uid) && resource.data.get('status', '') != 'JOINED' && resource.data.get('role', '') != 'OWNER' &&
+          request.resource.data.userId == uid && request.resource.data.tripId == id &&
+          request.resource.data.role == 'VIEWER' && request.resource.data.status == 'JOINED' &&
+          getAfter(index(id, uid)).data.tripId == id && activeTrip(id) && validInvitation(request.resource.data, id)) ||
         (owner(id) && activeTrip(id) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role']) &&
           ((request.resource.data.role in ['VIEWER', 'EDITOR'] && resource.data.role != 'OWNER') ||
            (request.resource.data.role == 'OWNER' && getAfter(trip(id)).data.userId == uid &&
             getAfter(member(id, request.auth.uid)).data.role == 'EDITOR' && uid != request.auth.uid) ||
            (resource.data.role == 'OWNER' && request.resource.data.role == 'EDITOR' &&
             getAfter(trip(id)).data.userId != uid && maintainsOwner(id, getAfter(trip(id)).data.userId))));
-      allow delete: if (owner(id) && get(trip(id)).data.get('deleting', false)) ||
-        (resource.data.role != 'OWNER' && (self(uid) || owner(id)));
+      allow delete: if !existsAfter(index(id, uid)) &&
+        ((owner(id) && get(trip(id)).data.get('deleting', false)) ||
+        (resource.data.role != 'OWNER' && (self(uid) || owner(id))));
     }
 
     match /userTrips/{uid}/trips/{id} {
       allow read: if self(uid);
       allow create, update: if self(uid) && request.resource.data.tripId == id &&
         getAfter(member(id, uid)).data.status == 'JOINED';
-      allow delete: if owner(id) || (self(uid) && !existsAfter(member(id, uid)));
+      allow delete: if !existsAfter(member(id, uid)) && (self(uid) || owner(id));
     }
 
     match /{category}/{code} {

@@ -141,24 +141,35 @@ class ReviewRepositoryImpl @Inject constructor(
         }
     }
 
-    override suspend fun updateUserInReviews(userId: String, newName: String, newPhotoUrl: String?) {
-        try {
-            val snapshot = userReviews(userId).get().await()
-            if (!snapshot.isEmpty) {
-                val batch = firestore.batch()
-                snapshot.documents.forEach { doc ->
-                    val destinationId = doc.getString("destinationId")
-                    val updates = mapOf("userName" to newName, "userPhotoUrl" to newPhotoUrl)
-                    batch.update(doc.reference, updates)
-                    if (!destinationId.isNullOrEmpty()) {
-                        batch.update(destinationReviews(destinationId).document(doc.id), updates)
-                    }
+    override suspend fun refreshReviewAuthor(userId: String) {
+        val session = com.google.firebase.auth.FirebaseAuth.getInstance()
+        check(session.currentUser?.uid == userId)
+        val profile = firestore.collection("users").document(userId)
+        val indexes = userReviews(userId).get(com.google.firebase.firestore.Source.SERVER).await().documents
+        // Each review pair uses its own rules lookups, so bound the size of a transaction.
+        indexes.chunked(6).forEach { group ->
+            firestore.runTransaction { tx ->
+                check(session.currentUser?.uid == userId)
+                val current = tx.get(profile)
+                val name = current.getString("fullName").orEmpty()
+                val url = current.getString("photoUrl")
+                val pairs = group.mapNotNull { doc ->
+                    val own = tx.get(doc.reference)
+                    val location = own.getString("destinationId")?.takeIf { it.isNotBlank() && '/' !in it }
+                        ?: return@mapNotNull null
+                    val public = tx.get(destinationReviews(location).document(doc.id))
+                    if (public.getString("userId") == userId && own.getString("userId") == userId) own to public else null
                 }
-                batch.commit().await()
-                android.util.Log.d("ReviewRepo", "Successfully updated user info in ${snapshot.size()} review locations")
-            }
-        } catch (e: Exception) {
-            android.util.Log.e("ReviewRepo", "Error updating user info in reviews: ${e.message}")
+                val updates = mapOf("userName" to name, "userPhotoUrl" to url)
+                for ((own, public) in pairs) {
+                    if (own.data.orEmpty() + updates != public.data.orEmpty() + updates) continue
+                    if (own.getString("userName") == name && own.getString("userPhotoUrl") == url &&
+                        public.getString("userName") == name && public.getString("userPhotoUrl") == url) continue
+                    tx.update(own.reference, updates)
+                    tx.update(public.reference, updates)
+                }
+                Unit
+            }.await()
         }
     }
 }

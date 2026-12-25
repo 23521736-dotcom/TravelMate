@@ -95,6 +95,13 @@ class PreferenceDataStore @Inject constructor(
             preferences.remove(USER_DATA)
         }
     }
+
+    suspend fun cacheAvatar(uid: String, url: String) {
+        context.dataStore.edit { preferences ->
+            val previous = preferences[USER_DATA]?.let { runCatching { json.decodeFromString<User>(it) }.getOrNull() }
+            if (previous?.uid == uid) preferences[USER_DATA] = json.encodeToString(previous.copy(photoUrl = url))
+        }
+    }
     override fun searches(userId: String): Flow<List<String>> = context.dataStore.data.map { values ->
         runCatching { json.decodeFromString<List<String>>(values[stringPreferencesKey("searches_$userId")] ?: "[]") }.getOrDefault(emptyList())
     }

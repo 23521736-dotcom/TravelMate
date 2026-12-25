@@ -1,6 +1,7 @@
 package com.example.travelmate.data.repository
 
 import com.example.travelmate.data.remote.SupabaseService
+import com.example.travelmate.data.remote.FirestoreTripMembership
 import com.example.travelmate.data.remote.FirestoreTripWrites
 import com.example.travelmate.data.model.TripInfoPatch
 import com.example.travelmate.data.model.TripEditConflict
@@ -56,6 +57,7 @@ class TripRepositoryImpl @Inject constructor(
     private val firestore: FirebaseFirestore,
     private val supabaseService: SupabaseService,
     private val tripWrites: FirestoreTripWrites,
+    private val membership: FirestoreTripMembership,
     private val tripDao: TripDao,
     private val database: AppDatabase,
     private val expenseDao: ExpenseDao,
@@ -428,9 +430,17 @@ class TripRepositoryImpl @Inject constructor(
         val logs = tripLogs(tripId).get(Source.SERVER).await().documents
         val stays = root.collection("stays").get(Source.SERVER).await().documents
         // Keep the owner membership and parent alive until child cleanup has completed.
-        val children = photos.map { it.reference } + expenses.map { it.reference } + logs.map { it.reference } + stays.map { it.reference } +
-            members.filterNot { it.id == uid }.flatMap { listOf(it.reference, userTrips(it.id).document(tripId)) }
+        val children = photos.map { it.reference } + expenses.map { it.reference } + logs.map { it.reference } + stays.map { it.reference }
         children.chunked(400).forEach { group -> firestore.batch().apply { group.forEach { delete(it) } }.commit().await() }
+        // A member and their index must be removed in the same batch. Each pair adds two distinct rule lookups.
+        members.filterNot { it.id == uid }.chunked(6).forEach { group ->
+            firestore.batch().apply {
+                group.forEach { member ->
+                    delete(member.reference)
+                    delete(userTrips(member.id).document(tripId))
+                }
+            }.commit().await()
+        }
         firestore.runTransaction { tx ->
             if (!tx.get(root).exists()) return@runTransaction Unit
             val invitations = listOfNotNull(
@@ -644,110 +654,35 @@ class TripRepositoryImpl @Inject constructor(
         awaitClose { registration.remove() }
     }
 
-    override fun updateMemberRole(tripId: String, userId: String, role: String): Flow<NetworkResult<Unit>> = write {
-        val uid = requireUid()
-        require(role in listOf(TripMember.ROLE_VIEWER, TripMember.ROLE_EDITOR) && uid != userId) {
-            "Vai trò chủ chuyến phải được chuyển bằng chức năng chuyển quyền."
-        }
-        firestore.runTransaction { tx ->
-            requireTripOwner(tx, tripId, uid)
-            val target = tripMembers(tripId).document(userId)
-            val member = tx.get(target)
-            check(member.getString("status") == TripMember.STATUS_JOINED && member.getString("role") != TripMember.ROLE_OWNER) {
-                "Thành viên đã thay đổi hoặc rời chuyến."
-            }
-            tx.update(target, "role", role)
-            Unit
-        }.await()
-    }
+    override fun updateMemberRole(tripId: String, userId: String, role: String): Flow<NetworkResult<Unit>> =
+        write { membership.changeRole(tripId, requireUid(), userId, role) }
 
     override fun transferOwnership(tripId: String, currentOwnerId: String, newOwnerId: String): Flow<NetworkResult<Unit>> = write {
         val uid = requireUid()
-        require(uid == currentOwnerId && newOwnerId != uid)
-        firestore.runTransaction { tx ->
-            requireTripOwner(tx, tripId, uid)
-            val target = tripMembers(tripId).document(newOwnerId)
-            val member = tx.get(target)
-            check(member.getString("status") == TripMember.STATUS_JOINED && member.getString("role") != TripMember.ROLE_OWNER) {
-                "Chỉ có thể chuyển quyền cho thành viên đang tham gia."
-            }
-            tx.update(tripMembers(tripId).document(uid), "role", TripMember.ROLE_EDITOR)
-            tx.update(target, "role", TripMember.ROLE_OWNER)
-            tx.update(tripsRef.document(tripId), "userId", newOwnerId)
-            Unit
-        }.await()
+        require(uid == currentOwnerId)
+        membership.transfer(tripId, uid, newOwnerId)
     }
 
-    private fun requireTripOwner(tx: com.google.firebase.firestore.Transaction, id: String, uid: String) {
-        val root = tx.get(tripsRef.document(id))
-        val owner = tx.get(tripMembers(id).document(uid))
-        check(root.getString("userId") == uid && root.getBoolean("deleting") != true &&
-            owner.getString("role") == TripMember.ROLE_OWNER && owner.getString("status") == TripMember.STATUS_JOINED
-        ) { "Chỉ chủ chuyến hiện tại được thực hiện thao tác này." }
-    }
-
-    override fun removeMember(tripId: String, userId: String): Flow<NetworkResult<Unit>> = write {
-        val uid = requireUid()
-        require(userId != uid) { "Chủ chuyến cần chuyển quyền trước khi rời nhóm." }
-        firestore.runTransaction { tx ->
-            requireTripOwner(tx, tripId, uid)
-            val target = tripMembers(tripId).document(userId)
-            check(tx.get(target).getString("role") != TripMember.ROLE_OWNER)
-            tx.delete(target)
-            tx.delete(userTrips(userId).document(tripId))
-            Unit
-        }.await()
-    }
+    override fun removeMember(tripId: String, userId: String): Flow<NetworkResult<Unit>> =
+        write { membership.remove(tripId, requireUid(), userId) }
 
     override fun joinTripByInviteCode(inviteCode: String, userId: String, userName: String, userPhotoUrl: String?): Flow<NetworkResult<String>> =
-        joinTrip("inviteCodes", inviteCode.trim().uppercase(), userId, userName, userPhotoUrl)
+        write { membership.join("inviteCodes", inviteCode.trim().uppercase(), userId, userName, userPhotoUrl) }
 
     override fun joinTripByShareToken(shareToken: String, userId: String, userName: String, userPhotoUrl: String?): Flow<NetworkResult<String>> =
-        joinTrip("shareTokens", shareToken.trim(), userId, userName, userPhotoUrl)
-
-    private fun joinTrip(collection: String, code: String, uid: String, userName: String, photo: String?) = write {
-        require(requireUid() == uid)
-        require(code.isNotBlank() && '/' !in code && code.length <= 100) { "Mã mời không hợp lệ." }
-        val invitation = firestore.collection(collection).document(code)
-        firestore.runTransaction { tx ->
-            val entry = tx.get(invitation)
-            val id = entry.getString("tripId") ?: error("Mã mời không còn hiệu lực.")
-            check(entry.getBoolean("disabled") != true) { "Chuyến đi đang được xóa." }
-            val memberRef = tripMembers(id).document(uid)
-            val existing = tx.get(memberRef)
-            if (existing.getString("status") != TripMember.STATUS_JOINED) {
-                val member = TripMember(
-                    userId = uid, tripId = id, role = TripMember.ROLE_VIEWER, status = TripMember.STATUS_JOINED,
-                    userName = userName, userPhotoUrl = photo
-                )
-                val fields = mapOf(
-                    "userId" to member.userId, "tripId" to member.tripId, "role" to member.role, "status" to member.status,
-                    "userName" to member.userName, "userPhotoUrl" to member.userPhotoUrl, "joinedAt" to member.joinedAt,
-                    "invitationCollection" to collection, "invitationCode" to code
-                )
-                tx.set(memberRef, fields)
-            }
-            tx.set(userTrips(uid).document(id), mapOf("tripId" to id, "joinedAt" to System.currentTimeMillis()))
-            id
-        }.await()
-    }
+        write { membership.join("shareTokens", shareToken.trim(), userId, userName, userPhotoUrl) }
 
     override fun leaveTrip(tripId: String, userId: String): Flow<NetworkResult<Unit>> = write {
         require(requireUid() == userId)
-        val own = tripMembers(tripId).document(userId)
-        val member = own.get(Source.SERVER).await()
+        val member = tripMembers(tripId).document(userId).get(Source.SERVER).await()
         if (member.getString("role") == TripMember.ROLE_OWNER) {
             check(tripMembers(tripId).get(Source.SERVER).await().size() == 1) { "Chuyển quyền chủ chuyến trước khi rời nhóm." }
             deleteTripDataRemotely(tripId)
         } else {
-            firestore.runTransaction { tx ->
-                check(tx.get(own).getString("role") != TripMember.ROLE_OWNER) { "Bạn vừa được chuyển quyền chủ chuyến." }
-                tx.delete(own)
-                tx.delete(userTrips(userId).document(tripId))
-                Unit
-            }.await()
+            membership.leaveAsMember(tripId, userId)
         }
     }
+
 
     override fun getTripLogs(tripId: String): Flow<NetworkResult<List<TripLog>>> = callbackFlow {
         trySend(NetworkResult.Loading)
@@ -783,20 +718,21 @@ class TripRepositoryImpl @Inject constructor(
         awaitClose()
     }
 
-    override suspend fun updateUserInTripMembers(userId: String, newName: String, newPhotoUrl: String?) {
-        try {
-            val snapshot = userTrips(userId).get().await()
-            if (!snapshot.isEmpty) {
-                val batch = firestore.batch()
-                snapshot.documents.forEach { doc ->
-                    val updates = mapOf("userName" to newName, "userPhotoUrl" to newPhotoUrl)
-                    batch.update(tripMembers(doc.id).document(userId), updates)
-                }
-                batch.commit().await()
-                android.util.Log.d("TripRepo", "Successfully updated user info in ${snapshot.size()} trip member locations")
-            }
-        } catch (e: Exception) {
-            android.util.Log.e("TripRepo", "Error updating user info in trip members: ${e.message}")
+    override suspend fun refreshTripMemberProfile(userId: String) {
+        check(requireUid() == userId)
+        val profile = usersRef.document(userId)
+        val indexes = userTrips(userId).get(Source.SERVER).await().documents
+        indexes.chunked(40).forEach { group ->
+            firestore.runTransaction { tx ->
+                check(requireUid() == userId)
+                val current = tx.get(profile)
+                val memberships = group.map { tx.get(tripMembers(it.id).document(userId)) }
+                val name = current.getString("fullName").orEmpty()
+                val url = current.getString("photoUrl")
+                memberships.filter { it.exists() && (it.getString("userName") != name || it.getString("userPhotoUrl") != url) }
+                    .forEach { tx.update(it.reference, mapOf("userName" to name, "userPhotoUrl" to url)) }
+                Unit
+            }.await()
         }
     }
 }

@@ -12,7 +12,8 @@ import javax.inject.Inject
 
 class RoomSyncStatusRepository @Inject constructor(
     @ApplicationContext private val context: Context, private val auth: AuthRepository,
-    private val trips: TripDao, private val expenses: ExpenseDao, private val reviews: ReviewDao, private val mediaQueue: MediaUploadStore
+    private val trips: TripDao, private val expenses: ExpenseDao, private val reviews: ReviewDao,
+    private val mediaQueue: MediaUploadStore, private val avatarUploads: AvatarUploadStore
 ) : SyncStatusRepository {
     override suspend fun overview(): SyncOverview = withContext(Dispatchers.IO) {
         val uid = auth.getCurrentUser()?.uid ?: error("Bạn cần đăng nhập lại.")
@@ -22,7 +23,10 @@ class RoomSyncStatusRepository @Inject constructor(
                 .map { PendingSyncItem(it.id, it.description, "Chi tiêu", it.syncStatus.name) } +
             reviews.getPendingSyncReviews().filter { it.userId == uid }.map { PendingSyncItem(it.id, it.comment.take(80), "Đánh giá", it.syncStatus.name) }
         val jobs = WorkManager.getInstance(context).getWorkInfosForUniqueWork("travelmate_offline_sync").get()
-        SyncOverview(pending, jobs.firstOrNull { !it.state.isFinished }?.state?.name ?: jobs.lastOrNull()?.state?.name.orEmpty(), mediaQueue.list(uid).size)
+        val avatar = avatarUploads.pending(uid)?.let {
+            PendingSyncItem(it.id, "Ảnh đại diện", "Hồ sơ", if (it.conflict) "CONFLICT" else "PENDING_UPDATE")
+        }
+        SyncOverview(pending + listOfNotNull(avatar), jobs.firstOrNull { !it.state.isFinished }?.state?.name ?: jobs.lastOrNull()?.state?.name.orEmpty(), mediaQueue.list(uid).size)
     }
     override fun retry() { OfflineSyncScheduler.enqueue(context) }
 
@@ -31,6 +35,7 @@ class RoomSyncStatusRepository @Inject constructor(
         val removed = when (item.kind) {
             "Chuyến đi" -> trips.discardConflict(item.id, uid)
             "Chi tiêu" -> expenses.discardConflict(item.id, uid)
+            "Hồ sơ" -> if (avatarUploads.remove(uid, item.id, onlyConflict = true)) 1 else 0
             else -> 0
         }
         check(removed == 1) { "Bản chờ này đã thay đổi. Hãy tải lại." }

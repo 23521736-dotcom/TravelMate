@@ -306,22 +306,12 @@ class TripDetailViewModel @Inject constructor(
     fun updateMemberRole(userId: String, role: String) {
         val tripId = _uiState.value.trip?.id ?: return
         val member = _uiState.value.members.find { it.userId == userId }
-        val tripName = _uiState.value.trip?.name ?: "Chuyến đi"
-        
         viewModelScope.launch {
             tripRepository.updateMemberRole(tripId, userId, role).collect { result ->
                 if (result is NetworkResult.Success) {
                     logAction(TripLog.ACTION_CHANGE_ROLE, "Thay đổi vai trò ${member?.userName} thành $role")
-                    
-                    // Send notification to the affected user
-                    val notification = Notification(
-                        userId = userId,
-                        title = "Thay đổi vai trò!",
-                        message = "Bạn đã được cập nhật thành $role trong chuyến đi '$tripName'.",
-                        type = "role_change",
-                        tripId = tripId
-                    )
-                    notificationRepository.addNotification(notification).collect { }
+                } else if (result is NetworkResult.Error) {
+                    _uiState.update { it.copy(error = result.message) }
                 }
             }
         }
@@ -331,26 +321,18 @@ class TripDetailViewModel @Inject constructor(
         val tripId = _uiState.value.trip?.id ?: return
         val currentOwnerId = _uiState.value.currentUserMember?.userId ?: return
         val newOwner = _uiState.value.members.find { it.userId == newOwnerId }
-        val tripName = _uiState.value.trip?.name ?: "Chuyến đi"
-
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
-            tripRepository.transferOwnership(tripId, currentOwnerId, newOwnerId).collect { result ->
-                if (result is NetworkResult.Success) {
-                    logAction(TripLog.ACTION_CHANGE_ROLE, "Chuyển quyền trưởng nhóm cho ${newOwner?.userName}")
-                    
-                    // Notify new owner
-                    val notification = Notification(
-                        userId = newOwnerId,
-                        title = "Bạn là trưởng nhóm mới!",
-                        message = "Bạn đã được chuyển quyền trưởng nhóm cho chuyến đi '$tripName'.",
-                        type = "role_change",
-                        tripId = tripId
-                    )
-                    notificationRepository.addNotification(notification).collect { }
-
-                    _uiState.update { it.copy(isLoading = false) }
+            try {
+                tripRepository.transferOwnership(tripId, currentOwnerId, newOwnerId).collect { result ->
+                    if (result is NetworkResult.Success) {
+                        logAction(TripLog.ACTION_CHANGE_ROLE, "Chuyển quyền trưởng nhóm cho ${newOwner?.userName}")
+                    } else if (result is NetworkResult.Error) {
+                        _uiState.update { it.copy(error = result.message) }
+                    }
                 }
+            } finally {
+                _uiState.update { it.copy(isLoading = false) }
             }
         }
     }
@@ -362,6 +344,8 @@ class TripDetailViewModel @Inject constructor(
             tripRepository.removeMember(tripId, userId).collect { result ->
                 if (result is NetworkResult.Success) {
                     logAction(TripLog.ACTION_CHANGE_ROLE, "Đã xóa ${member?.userName} khỏi nhóm")
+                } else if (result is NetworkResult.Error) {
+                    _uiState.update { it.copy(error = result.message) }
                 }
             }
         }

@@ -25,7 +25,7 @@ interface AuthRepository {
     fun isFirstTime(): Flow<Boolean>
     suspend fun setFirstTime(isFirst: Boolean)
     fun toggleWishlist(destinationId: String, destination: com.example.travelmate.domain.model.Destination? = null): Flow<NetworkResult<Boolean>>
-    fun uploadImage(path: String, byteArray: ByteArray): Flow<NetworkResult<String>>
+    suspend fun queueAvatar(uid: String, previousUrl: String?, jpeg: ByteArray)
     suspend fun changePassword(oldPassword: String, newPassword: String): NetworkResult<Unit>
     fun observeUser(): Flow<User?>
     fun listenToUserRealtime(uid: String): Flow<User?>

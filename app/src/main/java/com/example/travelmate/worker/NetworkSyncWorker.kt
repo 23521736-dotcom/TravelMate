@@ -16,6 +16,7 @@ import com.example.travelmate.domain.model.Expense
 import com.example.travelmate.data.model.TripEditConflict
 import com.example.travelmate.data.remote.FirestoreTripWrites
 import com.example.travelmate.data.remote.FirestoreExpenseWrites
+import com.example.travelmate.data.remote.FirestoreAvatarWrites
 import com.example.travelmate.data.remote.SupabaseService
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
@@ -36,6 +37,7 @@ class NetworkSyncWorker @AssistedInject constructor(
     private val expenseDao: ExpenseDao,
     private val tripWrites: FirestoreTripWrites,
     private val expenseWrites: FirestoreExpenseWrites,
+    private val avatarWrites: FirestoreAvatarWrites,
     private val storage: SupabaseService,
     private val tripRepository: TripRepository,
     private val reviewRepository: ReviewRepository,
@@ -173,6 +175,14 @@ class NetworkSyncWorker @AssistedInject constructor(
                 }
             }
 
+            try {
+                avatarWrites.sync(activeUser)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                allSuccess = false
+                android.util.Log.w("NetworkSyncWorker", "Avatar upload pending")
+            }
             android.util.Log.d("NetworkSyncWorker", "Offline sync completed. allSuccess=$allSuccess")
             return if (allSuccess) Result.success() else Result.retry()
         } catch (cancelled: CancellationException) {

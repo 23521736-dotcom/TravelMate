@@ -43,28 +43,19 @@ fun CompleteProfileScreen(
     var location by remember { mutableStateOf("") }
     var bio by remember { mutableStateOf("") }
     var selectedInterests by remember { mutableStateOf(setOf<Category>()) }
-    var photoBytes by remember { mutableStateOf<ByteArray?>(null) }
     var photoUri by remember { mutableStateOf<android.net.Uri?>(null) }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
-        onResult = { uri -> 
-            photoUri = uri
-            // We'll process bytes in the VM or here
-        }
+        onResult = { photoUri = it }
     )
 
     val context = androidx.compose.ui.platform.LocalContext.current
-    LaunchedEffect(photoUri) {
-        photoUri?.let { uri ->
-            context.contentResolver.openInputStream(uri)?.use { 
-                photoBytes = it.readBytes()
-            }
-        }
-    }
-
     LaunchedEffect(uiState.isSuccess) {
         if (uiState.isSuccess && uiState.user?.displayName?.isNotEmpty() == true) {
+            if (uiState.avatarQueued) {
+                android.widget.Toast.makeText(context, "Ảnh đại diện đang chờ đồng bộ.", android.widget.Toast.LENGTH_LONG).show()
+            }
             onComplete()
         }
     }
@@ -225,21 +216,8 @@ fun CompleteProfileScreen(
                 
                 Button(
                     onClick = { 
-                        if (photoBytes == null) {
-                            viewModel.updateFullProfile(
-                                name = user?.fullName ?: "",
-                                displayName = displayName,
-                                location = location,
-                                bio = bio,
-                                interests = selectedInterests.toList(),
-                                photoBytes = null
-                            )
-                            // Trình điều khiển VM sẽ bắt lỗi nếu photoBytes null và ta muốn nó bắt buộc
-                            // Nhưng tốt hơn là kiểm tra ở đây để báo lỗi cụ thể
-                        }
-
                         val errorMsg = when {
-                            photoBytes == null -> "Vui lòng tải lên ảnh đại diện"
+                            photoUri == null && user?.photoUrl.isNullOrBlank() -> "Vui lòng chọn ảnh đại diện"
                             displayName.isBlank() -> "Vui lòng nhập tên hiển thị"
                             location.isBlank() -> "Vui lòng nhập vị trí của bạn"
                             selectedInterests.isEmpty() -> "Vui lòng chọn ít nhất một sở thích"
@@ -255,7 +233,7 @@ fun CompleteProfileScreen(
                                 location = location,
                                 bio = bio,
                                 interests = selectedInterests.toList(),
-                                photoBytes = photoBytes
+                                photoUri = photoUri
                             )
                         }
                     },

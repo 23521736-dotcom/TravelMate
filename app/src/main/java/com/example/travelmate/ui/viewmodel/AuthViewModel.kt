@@ -1,5 +1,7 @@
 package com.example.travelmate.ui.viewmodel
 
+import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.travelmate.domain.model.Category
@@ -12,9 +14,13 @@ import com.example.travelmate.domain.repository.DestinationRepository
 import com.example.travelmate.ui.state.AuthUiState
 import com.example.travelmate.util.NetworkResult
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -25,7 +31,8 @@ class AuthViewModel @Inject constructor(
     private val signUpUseCase: SignUpUseCase,
     private val forgotPasswordUseCase: ForgotPasswordUseCase,
     private val repository: AuthRepository,
-    private val destinationRepository: DestinationRepository
+    private val destinationRepository: DestinationRepository,
+    @ApplicationContext private val context: Context
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(AuthUiState())
@@ -35,6 +42,11 @@ class AuthViewModel @Inject constructor(
     init {
         checkSession()
         observeFirstTime()
+        viewModelScope.launch {
+            repository.observeUser().filterNotNull().collect { user ->
+                _uiState.update { current -> if (current.user?.uid == user.uid) current.copy(user = user) else current }
+            }
+        }
     }
 
     private fun observeFirstTime() {
@@ -50,7 +62,6 @@ class AuthViewModel @Inject constructor(
             try {
                 android.util.Log.d("AuthViewModel", "Checking session...")
                 repository.getCurrentUser()?.let { user ->
-                    android.util.Log.d("AuthViewModel", "Session found for user: ${user.email}")
                     _uiState.update { it.copy(user = user, isCheckingSession = false) }
                     refreshUserProfile(user.uid)
                 } ?: run {
@@ -161,50 +172,39 @@ class AuthViewModel @Inject constructor(
         location: String?,
         bio: String?,
         interests: List<Category>,
-        photoBytes: ByteArray? = null
+        photoUri: Uri? = null
     ) {
+        if (_uiState.value.isLoading) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null, isSuccess = false) }
-            val uid = repository.getCurrentUser()?.uid
-            if (uid == null) {
-                _uiState.update { it.copy(isLoading = false, error = "Bạn cần đăng nhập lại.") }
-                return@launch
-            }
-            
-            var photoUrl: String? = null
-            if (photoBytes != null) {
-                val timestamp = System.currentTimeMillis()
-                val randomString = java.util.UUID.randomUUID().toString().take(6)
-                val fileName = "${timestamp}_$randomString.jpg"
-                val path = "profiles/$uid/$fileName"
-                
-                // Cần collect kết quả upload trước khi gọi updateProfile
-                val uploadResult = repository.uploadImage(path, photoBytes)
-                uploadResult.collect { result ->
-                    if (result is NetworkResult.Success) {
-                        photoUrl = result.data
-                    } else if (result is NetworkResult.Error) {
-                         // Nếu upload lỗi thì báo lỗi luôn
-                         _uiState.update { it.copy(isLoading = false, error = "Upload ảnh thất bại: ${result.message}") }
-                         return@collect
-                    }
+            _uiState.update { it.copy(isLoading = true, error = null, isSuccess = false, avatarQueued = false) }
+            try {
+                val user = repository.getCurrentUser() ?: error("Bạn cần đăng nhập lại.")
+                val formUser = _uiState.value.user?.takeIf { it.uid == user.uid } ?: user
+                val jpeg = photoUri?.let {
+                    com.example.travelmate.util.ImageCompressor.compressImageUri(context, it, maxDimension = 768)
+                        ?: error("Không đọc được ảnh đại diện. Hãy chọn lại ảnh.")
                 }
-                
-                // Nếu có lỗi upload và job đã bị hủy hoặc return thì không tiếp tục
-                if (_uiState.value.error != null) return@launch
-            }
-
-            if (repository.getCurrentUser()?.uid != uid) return@launch
-            repository.updateProfile(name, displayName, location, bio, interests, photoUrl).collect { result ->
-                when (result) {
-                    is NetworkResult.Loading -> _uiState.update { it.copy(isLoading = true) }
-                    is NetworkResult.Success -> {
-                        _uiState.update { it.copy(isLoading = false, user = result.data, isSuccess = true) }
+                val textChanged = name.trim() != formUser.fullName.orEmpty() ||
+                    displayName.orEmpty() != formUser.displayName.orEmpty() ||
+                    location.orEmpty() != formUser.location.orEmpty() ||
+                    bio.orEmpty() != formUser.bio.orEmpty() || interests != formUser.interests
+                check(repository.getCurrentUser()?.uid == user.uid) { "Phiên đăng nhập đã thay đổi." }
+                val saved = if (textChanged) {
+                    when (val result = repository.updateProfile(name, displayName, location, bio, interests)
+                        .first { it !is NetworkResult.Loading }) {
+                        is NetworkResult.Success -> result.data
+                        is NetworkResult.Error -> error(result.message)
+                        NetworkResult.Loading -> error("Chưa lưu được thông tin hồ sơ.")
                     }
-                    is NetworkResult.Error -> {
-                        _uiState.update { it.copy(isLoading = false, error = result.message) }
-                    }
-                }
+                } else user
+                if (jpeg != null) repository.queueAvatar(user.uid, formUser.photoUrl, jpeg)
+                _uiState.update { it.copy(user = saved, isSuccess = true, avatarQueued = jpeg != null) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _uiState.update { it.copy(error = error.message ?: "Chưa lưu được hồ sơ.") }
+            } finally {
+                _uiState.update { it.copy(isLoading = false) }
             }
         }
     }

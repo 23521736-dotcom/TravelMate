@@ -1,7 +1,10 @@
 ﻿import { after, before, test } from 'node:test'
 import { readFileSync } from 'node:fs'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { fileURLToPath } from 'node:url'
 import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing'
-import { doc, getDoc, setDoc, updateDoc, writeBatch, deleteDoc } from 'firebase/firestore'
+import { doc, getDoc, setDoc, updateDoc, writeBatch, deleteDoc, deleteField } from 'firebase/firestore'
 
 const projectId = 'demo-travelmate-integrity'
 let env
@@ -68,7 +71,21 @@ test('ownership requires coordinated trip and role changes', async () => {
   change.update(docAt(db, member('owner')), { role: 'EDITOR' })
   change.update(docAt(db, member('editor')), { role: 'OWNER' })
   change.update(docAt(db, trip), { userId: 'editor' })
+  const notification = 'notifications/editor/items/ownership-changed'
+  change.set(docAt(db, notification), { userId: 'editor', type: 'role_change', tripId: 'sample' })
   await assertSucceeds(change.commit())
+  await assertSucceeds(getDoc(docAt(as('editor'), notification)))
+})
+
+test('leaving removes both the member and their trip index', async () => {
+  const db = as('guest')
+  await assertFails(deleteDoc(docAt(db, member('guest'))))
+  await assertFails(deleteDoc(docAt(db, index('guest'))))
+  const leave = writeBatch(db)
+  leave.delete(docAt(db, member('guest')))
+  leave.delete(docAt(db, index('guest')))
+  await assertSucceeds(leave.commit())
+  await assertFails(getDoc(docAt(db, trip)))
 })
 
 test('a pending trip deletion blocks new linked records and supports cleanup', async () => {
@@ -80,7 +97,7 @@ test('a pending trip deletion blocks new linked records and supports cleanup', a
   await assertFails(setDoc(docAt(owner, 'trips/sample/photos/new-photo'), { tripId: 'sample', state: 'UPLOADING' }))
   await assertSucceeds(deleteDoc(docAt(owner, expense)))
   const cleanup = writeBatch(owner)
-  for (const uid of ['owner', 'viewer', 'guest', 'editor']) {
+  for (const uid of ['owner', 'viewer', 'editor']) {
     cleanup.delete(docAt(owner, member(uid)))
     cleanup.delete(docAt(owner, index(uid)))
   }
@@ -94,6 +111,10 @@ test('profile identity belongs to its account and the obsolete registration coll
   await assertFails(getDoc(docAt(as('editor'), 'users/owner/private/identity')))
   await assertFails(getDoc(docAt(as('editor'), 'users/owner')))
   await assertFails(setDoc(docAt(as('owner'), 'pending_registrations/fixture'), { test: true }))
+  await assertFails(updateDoc(docAt(as('owner'), 'users/owner'), { cccdGender: 'fixture' }))
+  await assertSucceeds(updateDoc(docAt(as('owner'), 'users/owner'), { cccdNumber: deleteField() }))
+  await assertSucceeds(updateDoc(docAt(as('owner'), 'users/owner'), { photoUrl: 'https://example.invalid/avatar.jpg' }))
+  await assertFails(updateDoc(docAt(as('editor'), 'users/owner'), { photoUrl: 'https://example.invalid/other.jpg' }))
 })
 
 test('review content and the author index are saved together', async () => {
@@ -168,4 +189,31 @@ test('shortlist changes preserve the trip, hotel and author links', async () => 
   await assertFails(updateDoc(docAt(db, path), { placeId: 'other-hotel' }))
   await assertSucceeds(updateDoc(docAt(db, path), { notes: 'Updated shortlist', updatedAt: 200 }))
   await assertSucceeds(deleteDoc(docAt(db, path)))
+})
+
+test('the rollout audit detects missing legacy links without modifying the trip', async () => {
+  const id = 'legacy-audit'
+  await env.withSecurityRulesDisabled(async context => {
+    const db = context.firestore()
+    await setDoc(docAt(db, `trips/${id}`), {
+      id, userId: 'legacy-owner', inviteCode: 'LEGACYONLY', shareToken: 'missing-share', label: 'keep'
+    })
+    await setDoc(docAt(db, `tripMembers/${id}/members/legacy-viewer`), {
+      userId: 'legacy-viewer', tripId: id, role: 'VIEWER', status: 'JOINED'
+    })
+    await setDoc(docAt(db, 'userTrips/legacy-viewer/trips/removed-trip'), { tripId: 'removed-trip' })
+  })
+  const { stdout } = await promisify(execFile)(process.execPath, [
+    fileURLToPath(new URL('../scripts/audit-trip-links.mjs', import.meta.url)), '--project', projectId, '--all'
+  ])
+  const counts = JSON.parse(stdout)
+  if (counts.missingOwnerMembership !== 1 || counts.missingUserTripIndex !== 1 ||
+      counts.missingInviteCodes !== 1 || counts.missingShareTokens !== 1 ||
+      counts.orphanUserTripIndexes !== 1) throw new Error('Audit missed a legacy link')
+  await env.withSecurityRulesDisabled(async context => {
+    const db = context.firestore()
+    const trip = await getDoc(docAt(db, `trips/${id}`))
+    const invite = await getDoc(docAt(db, 'inviteCodes/LEGACYONLY'))
+    if (trip.data().label !== 'keep' || invite.exists()) throw new Error('Read-only audit modified legacy data')
+  })
 })

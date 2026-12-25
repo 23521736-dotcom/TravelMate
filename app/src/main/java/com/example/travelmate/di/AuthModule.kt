@@ -2,7 +2,7 @@ package com.example.travelmate.di
 
 import android.content.Context
 import com.example.travelmate.data.local.PreferenceDataStore
-import com.example.travelmate.data.remote.SupabaseService
+import com.example.travelmate.data.local.AvatarUploadStore
 import com.example.travelmate.data.repository.AuthRepositoryImpl
 import com.example.travelmate.domain.repository.AuthRepository
 import com.example.travelmate.domain.repository.ReviewRepository
@@ -40,7 +40,7 @@ object AuthModule {
         firebaseAuth: FirebaseAuth,
         firestore: FirebaseFirestore,
         preferenceDataStore: PreferenceDataStore,
-        supabaseService: SupabaseService,
+        avatarUploads: AvatarUploadStore,
         reviewRepository: ReviewRepository,
         tripRepository: TripRepository,
         json: Json,
@@ -50,7 +50,7 @@ object AuthModule {
             firebaseAuth, 
             firestore, 
             preferenceDataStore, 
-            supabaseService, 
+            avatarUploads,
             reviewRepository, 
             tripRepository, 
             json, 

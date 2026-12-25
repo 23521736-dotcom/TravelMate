@@ -81,22 +81,15 @@ fun EditProfileScreen(
 
     LaunchedEffect(uiState.isSuccess) {
         if (uiState.isSuccess) {
-            android.util.Log.d("EditProfileScreen", "Save success, navigating back")
+            if (uiState.avatarQueued) {
+                android.widget.Toast.makeText(context, "Đã lưu ảnh trên máy. Xem tiến độ trong Trạng thái đồng bộ.", android.widget.Toast.LENGTH_LONG).show()
+            }
             onSaveSuccess()
             viewModel.clearSuccessState()
         }
     }
 
-    Scaffold(
-        snackbarHost = { 
-            uiState.error?.let { error ->
-                LaunchedEffect(error) {
-                    // Hiển thị lỗi bằng log để debug nếu cần
-                    android.util.Log.e("EditProfileScreen", "UI Error: $error")
-                }
-            }
-        }
-    ) { paddingValues ->
+    Scaffold { paddingValues ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -226,12 +219,8 @@ fun EditProfileScreen(
                     }
                     Button(
                         onClick = {
-                            android.util.Log.d("EditProfileScreen", "Save button clicked")
                             keyboardController?.hide()
-                            val photoBytes = selectedImageUri?.let { uri ->
-                                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                            }
-                            viewModel.updateFullProfile(name, displayName, location, bio, selectedInterests.toList(), photoBytes)
+                            viewModel.updateFullProfile(name, displayName, location, bio, selectedInterests.toList(), selectedImageUri)
                         },
                         modifier = Modifier.weight(1f).height(56.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color.White),

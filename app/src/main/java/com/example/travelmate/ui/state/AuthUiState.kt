@@ -7,6 +7,7 @@ data class AuthUiState(
     val isCheckingSession: Boolean = true,
     val error: String? = null,
     val isSuccess: Boolean = false,
+    val avatarQueued: Boolean = false,
     val user: User? = null,
     val isResetEmailRequested: Boolean = false,
     val isAwaitingEmailVerification: Boolean = false,
