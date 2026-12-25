@@ -6,6 +6,7 @@
 /functions/.env*
 /functions/lib/
 /functions/node_modules/
+/node_modules/
 /firestore-tests/node_modules/
 /firestore-debug.log
 /firebase-debug.log
